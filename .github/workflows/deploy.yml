@@ -23,7 +23,7 @@ jobs:
       SHA: ${{ github.sha }}
       TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Only the tip of main is deployed
         run: |
