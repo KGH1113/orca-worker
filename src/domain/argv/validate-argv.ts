@@ -1,0 +1,94 @@
+import { clip } from "../../shared/text.ts";
+import { ErrorCode, RejectedError } from "../errors.ts";
+import { COMMANDS, type CommandKey, type CommandSpec } from "./command-table.ts";
+import { isRejectedFlag, notAllowed, splitFlag } from "./flags.ts";
+import type { RepoPolicy } from "./repo-policy.ts";
+import { checkValue } from "./values.ts";
+
+/** verb → allowed subcommands; null when the verb is the whole command. */
+const VERBS = new Map<string, Set<string> | null>();
+for (const key of Object.keys(COMMANDS)) {
+  const [verb = key, subcommand] = key.split(" ");
+  if (subcommand === undefined) VERBS.set(verb, null);
+  else VERBS.set(verb, (VERBS.get(verb) ?? new Set<string>()).add(subcommand));
+}
+
+/**
+ * Validates argv and returns its command key, or throws RejectedError.
+ *
+ * orca treats every token that does not start with `--` as part of the command path and reads a
+ * value that starts with `--` as a new flag. Only the strict shape "verb [subcommand], then known
+ * flags with their values" is accepted, so the two parsers can never disagree.
+ *
+ * The server and the agent run this same function. Without a policy (server) selectors are
+ * checked for shape only; the agent passes its repo policy so repo ids and real paths are
+ * checked as well.
+ */
+export function validateArgv(argv: readonly string[], policy?: RepoPolicy): CommandKey {
+  const { key, flags } = splitCommand(argv);
+
+  const rejected = argv.find(isRejectedFlag);
+  if (rejected !== undefined) throw notAllowed(clip(splitFlag(rejected)[0]));
+
+  const spec: CommandSpec = COMMANDS[key];
+  const seen = new Set<string>();
+  for (let i = 0; i < flags.length; ) {
+    const token = flags[i] as string;
+    if (!token.startsWith("--")) {
+      throw notAllowed(`unexpected positional argument at argv[${argv.length - flags.length + i}]`);
+    }
+    const [name, inline] = splitFlag(token);
+    const kind = Object.hasOwn(spec.flags, name) ? spec.flags[name] : undefined;
+    if (kind === undefined) throw notAllowed(`flag not allowed for ${key}: ${clip(name)}`);
+    if (seen.has(name) && !spec.repeatable?.includes(name)) {
+      throw notAllowed(`duplicate flag: ${name}`);
+    }
+    seen.add(name);
+
+    if (kind === "bool") {
+      if (inline !== undefined) throw notAllowed(`${name} does not take a value`);
+      i += 1;
+      continue;
+    }
+    checkValue(name, kind, inline ?? separateValue(name, flags[i + 1]), policy);
+    if (inline !== undefined && isRejectedFlag(inline))
+      throw notAllowed(clip(splitFlag(inline)[0]));
+    i += inline === undefined ? 2 : 1;
+  }
+
+  for (const group of spec.required ?? []) {
+    if (!group.some((flag) => seen.has(flag))) {
+      throw notAllowed(`${key} requires ${group.join(" or ")}`);
+    }
+  }
+  return key;
+}
+
+function separateValue(name: string, next: string | undefined): string {
+  if (next === undefined) throw notAllowed(`${name} requires a value`);
+  if (next.startsWith("--")) {
+    throw notAllowed(`value of ${name} starts with --; pass it as ${name}=<value>`);
+  }
+  return next;
+}
+
+function splitCommand(argv: readonly string[]): { key: CommandKey; flags: readonly string[] } {
+  const [verb = "", next] = argv;
+  const subcommands = VERBS.get(verb);
+  if (subcommands === undefined) {
+    throw new RejectedError(ErrorCode.verbNotAllowed, `verb: ${clip(verb)}`);
+  }
+  if (subcommands === null) {
+    if (next !== undefined && !next.startsWith("--")) {
+      throw new RejectedError(ErrorCode.verbNotAllowed, `${verb} takes no subcommand`);
+    }
+    return { key: verb as CommandKey, flags: argv.slice(1) };
+  }
+  if (next === undefined || !subcommands.has(next)) {
+    throw new RejectedError(
+      ErrorCode.verbNotAllowed,
+      `${verb}: allowed subcommands are ${[...subcommands].join(", ")}`,
+    );
+  }
+  return { key: `${verb} ${next}` as CommandKey, flags: argv.slice(2) };
+}

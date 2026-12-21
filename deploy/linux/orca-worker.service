@@ -1,0 +1,22 @@
+# orca-worker server as a systemd user service, installed by activate-release.sh.
+# `current` is a symlink to releases/<sha>.
+[Unit]
+Description=orca-worker server
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=ORCA_WORKER_CONFIG=%h/.config/orca-worker/config.json
+ExecStart=%h/.local/share/orca-worker/current/orca-worker serve
+ExecReload=/bin/kill -HUP $MAINPID
+# Right after boot the Tailscale address may not exist yet and binding fails: keep trying.
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

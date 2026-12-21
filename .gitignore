@@ -1,0 +1,15 @@
+# Secrets and runtime state never belong in the repository.
+config.json
+agent.json
+*.local.json
+audit.jsonl
+agent-audit.jsonl
+*.sock
+
+# Local notes
+docs/PRD.md
+
+# Build output and dependencies
+dist/
+node_modules/
+.DS_Store

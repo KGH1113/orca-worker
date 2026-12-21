@@ -1,0 +1,101 @@
+import { MAX_PENDING, PENDING_TTL_S } from "./limits.ts";
+
+export const PENDING_ID_PATTERN = /^rm-[0-9a-f]{4}$/;
+
+/** The only parties that can approve. Worker tokens are deliberately not among them. */
+export const APPROVERS = ["cli", "dashboard"] as const;
+export type Approver = (typeof APPROVERS)[number];
+
+/** Proof of a human decision that travels with the job to the agent. */
+export interface Approval {
+  readonly pending: string;
+  readonly approver: Approver;
+  readonly created: number;
+}
+
+export interface PendingApproval {
+  readonly id: string;
+  readonly argv: readonly string[];
+  readonly requestedBy: string;
+  readonly requestedTimeoutS: number | null;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+
+/**
+ * Requests waiting for a human, in memory only. An item is handed out by `take` at most once and
+ * never after it expired.
+ */
+export class ApprovalQueue {
+  private readonly items = new Map<string, PendingApproval>();
+
+  constructor(
+    private readonly now: () => number,
+    private readonly newId: () => string,
+  ) {}
+
+  get size(): number {
+    return this.items.size;
+  }
+
+  get full(): boolean {
+    return this.items.size >= MAX_PENDING;
+  }
+
+  add(request: Pick<PendingApproval, "argv" | "requestedBy" | "requestedTimeoutS">) {
+    const createdAt = this.now();
+    let id = this.newId();
+    while (this.items.has(id)) id = this.newId();
+    const item: PendingApproval = {
+      id,
+      argv: [...request.argv],
+      requestedBy: request.requestedBy,
+      requestedTimeoutS: request.requestedTimeoutS,
+      createdAt,
+      expiresAt: createdAt + PENDING_TTL_S * 1000,
+    };
+    this.items.set(id, item);
+    return item;
+  }
+
+  peek(id: string): PendingApproval | undefined {
+    const item = this.items.get(id);
+    return item && this.isLive(item) ? item : undefined;
+  }
+
+  take(id: string): PendingApproval | undefined {
+    const item = this.peek(id);
+    if (item) this.items.delete(id);
+    return item;
+  }
+
+  /** Puts back an item that certainly did not run. False when it expired in the meantime. */
+  restore(item: PendingApproval): boolean {
+    if (!this.isLive(item) || this.items.has(item.id)) return false;
+    this.items.set(item.id, item);
+    return true;
+  }
+
+  /** Live items, oldest first. */
+  list(): PendingApproval[] {
+    return [...this.items.values()]
+      .filter((item) => this.isLive(item))
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  removeExpired(): PendingApproval[] {
+    const expired = [...this.items.values()].filter((item) => !this.isLive(item));
+    for (const item of expired) this.items.delete(item.id);
+    return expired;
+  }
+
+  clear(): PendingApproval[] {
+    const items = [...this.items.values()];
+    this.items.clear();
+    return items;
+  }
+
+  private isLive(item: PendingApproval): boolean {
+    return this.now() < item.expiresAt;
+  }
+}

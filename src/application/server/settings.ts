@@ -1,0 +1,84 @@
+import { errorMessage } from "../../shared/failure.ts";
+import type { Logger } from "../ports/logger.ts";
+import type { AgentCredential, Credential } from "./credentials.ts";
+
+export interface TimeoutSettings {
+  readonly defaultS: number;
+  readonly maxS: number;
+}
+
+export interface ServerSettings {
+  /** File the settings came from. */
+  readonly path: string;
+  readonly bind: readonly string[];
+  readonly port: number;
+  /** Callers: POST /run, GET /health. */
+  readonly tokens: readonly Credential[];
+  /** Agents: GET /agent. */
+  readonly agents: readonly AgentCredential[];
+  readonly dashboard: { readonly passphraseHash: string; readonly sessionTtlS: number };
+  readonly auditPath: string;
+  readonly adminSocket: string;
+  readonly timeout: TimeoutSettings;
+  readonly verifyTailscale: boolean;
+}
+
+/** Read access to the settings currently in force. */
+export interface SettingsSource {
+  readonly current: ServerSettings;
+}
+
+export type ReloadResult =
+  | {
+      readonly ok: true;
+      readonly tokenLabels: readonly string[];
+      readonly agentLabels: readonly string[];
+      readonly restartNeeded: readonly string[];
+    }
+  | { readonly ok: false; readonly error: string };
+
+/** Listeners and file locations only change on restart. */
+const FIXED = { bind: "bind", port: "port", auditPath: "audit_path", adminSocket: "admin_socket" };
+
+/** Holds the settings in force and replaces them on reload; a broken file changes nothing. */
+export class SettingsStore implements SettingsSource {
+  constructor(
+    private settings: ServerSettings,
+    private readonly load: (path: string) => ServerSettings,
+    private readonly logger: Logger,
+  ) {}
+
+  get current(): ServerSettings {
+    return this.settings;
+  }
+
+  reload(): ReloadResult {
+    const previous = this.settings;
+    let next: ServerSettings;
+    try {
+      next = this.load(previous.path);
+    } catch (error) {
+      this.logger.warn(`reload failed, keeping the previous config: ${errorMessage(error)}`);
+      return { ok: false, error: errorMessage(error) };
+    }
+    const restartNeeded = (Object.keys(FIXED) as (keyof typeof FIXED)[])
+      .filter((key) => JSON.stringify(next[key]) !== JSON.stringify(previous[key]))
+      .map((key) => FIXED[key]);
+    const { bind, port, auditPath, adminSocket } = previous;
+    this.settings = { ...next, bind, port, auditPath, adminSocket };
+
+    const tokenLabels = next.tokens.map((credential) => credential.label);
+    const agentLabels = next.agents.map((credential) => credential.label);
+    const note =
+      restartNeeded.length > 0 ? ` (restart needed for ${restartNeeded.join(", ")})` : "";
+    this.logger.info(
+      `config reloaded: tokens=${tokenLabels.join(",")} agents=${agentLabels.join(",")}${note}`,
+    );
+    return { ok: true, tokenLabels, agentLabels, restartNeeded };
+  }
+}
+
+/** Effective orca timeout: the default when not requested, capped at the configured maximum. */
+export function effectiveTimeout(timeout: TimeoutSettings, requestedS: number | null): number {
+  return requestedS === null ? timeout.defaultS : Math.min(requestedS, timeout.maxS);
+}

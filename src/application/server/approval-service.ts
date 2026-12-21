@@ -1,0 +1,223 @@
+import { ApprovalQueue, type Approver, type PendingApproval } from "../../domain/approval.ts";
+import { isGated } from "../../domain/argv/command-table.ts";
+import { validateArgv } from "../../domain/argv/validate-argv.ts";
+import { ErrorCode, RejectedError } from "../../domain/errors.ts";
+import { certainlyNotRun, type JobOutcome, type RunReport, verdictOf } from "../../domain/job.ts";
+import { randomHex } from "../../shared/crypto.ts";
+import { clip } from "../../shared/text.ts";
+import { timestamp } from "../../shared/time.ts";
+import type { JobDispatcher } from "../ports/agent-link.ts";
+import type { AuditTrail } from "../ports/audit.ts";
+import type { Clock } from "../ports/clock.ts";
+import type { Logger } from "../ports/logger.ts";
+import { effectiveTimeout, type SettingsSource } from "./settings.ts";
+
+/** A pending approval as shown to humans (CLI, admin socket, dashboard). */
+export interface PendingView {
+  readonly id: string;
+  readonly argv: readonly string[];
+  readonly requestedBy: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  /** Seconds left before the item expires. */
+  readonly expiresIn: number;
+}
+
+export type RequestResult =
+  | { status: "pending"; id: string }
+  | { status: "refused"; outcome: JobOutcome }
+  | { status: "full" };
+
+export type ApprovalResult =
+  /** orca ran (its exit code may still be non-zero). */
+  | { status: "executed"; id: string; argv: readonly string[]; body: RunReport }
+  /** The connection dropped mid-run; orca may have run. */
+  | { status: "unknown"; id: string; argv: readonly string[] }
+  /** Nothing ran. `kept` means the item is still pending and can be approved again. */
+  | {
+      status: "not_executed";
+      id: string;
+      argv?: readonly string[];
+      error: ErrorCode;
+      detail?: string;
+      kept: boolean;
+    };
+
+export type DenyResult =
+  | { status: "denied"; id: string; argv: readonly string[] }
+  | { status: "not_found"; id: string };
+
+/** What a human-facing channel (CLI, dashboard) may do with pending requests. */
+export interface ApprovalDesk {
+  list(): PendingView[];
+  approve(id: string, approver: Approver): Promise<ApprovalResult>;
+  deny(id: string, approver: Approver): DenyResult;
+}
+
+interface ApprovalServiceDeps {
+  readonly now: Clock;
+  readonly jobs: JobDispatcher;
+  readonly settings: SettingsSource;
+  readonly audit: AuditTrail;
+  readonly logger: Logger;
+  /** Called whenever the list of pending items changed. */
+  readonly changed: () => void;
+}
+
+/**
+ * The approval gate: a request only creates a pending item; orca runs when a human approves it
+ * through the local admin socket or the dashboard, at most once.
+ */
+export class ApprovalService implements ApprovalDesk {
+  private readonly queue: ApprovalQueue;
+
+  constructor(private readonly deps: ApprovalServiceDeps) {
+    this.queue = new ApprovalQueue(deps.now, () => `rm-${randomHex(2)}`);
+  }
+
+  get size(): number {
+    return this.queue.size;
+  }
+
+  /**
+   * Asks the agent to validate the argv (repo ids, real paths) without running it, then queues
+   * it. When the agent cannot confirm, nothing is queued: ambiguity is a refusal.
+   */
+  async request(
+    argv: readonly string[],
+    requestedBy: string,
+    requestedTimeoutS: number | null,
+  ): Promise<RequestResult> {
+    if (this.queue.full) return { status: "full" };
+    const outcome = await this.deps.jobs.dispatch({
+      mode: "check",
+      argv,
+      timeoutS: this.timeoutFor(requestedTimeoutS),
+    });
+    if (outcome.kind !== "checked") return { status: "refused", outcome };
+    if (this.queue.full) return { status: "full" };
+    const { id } = this.queue.add({ argv, requestedBy, requestedTimeoutS });
+    this.deps.changed();
+    return { status: "pending", id };
+  }
+
+  /** Runs the stored argv exactly once. Called only for a human. */
+  async approve(id: string, approver: Approver): Promise<ApprovalResult> {
+    const waiting = this.queue.peek(id);
+    if (waiting && !this.deps.jobs.connected) {
+      // Nowhere to run it: keep the item so it can be approved once the agent is back.
+      return notExecuted(waiting, { error: ErrorCode.orcaUnavailable }, true);
+    }
+    const item = this.queue.take(id);
+    if (!item) {
+      const error = ErrorCode.pendingNotFound;
+      this.deps.audit.record("rejected", { approver, pending: clip(id, 16), error });
+      return { status: "not_executed", id, error, kept: false };
+    }
+    this.deps.changed();
+
+    const refusal = revalidate(item);
+    if (refusal) {
+      const failure = { error: refusal.code, detail: refusal.detail };
+      this.deps.audit.record("denied", { ...describe(item), approver, ...failure });
+      return notExecuted(item, failure, false);
+    }
+
+    const outcome = await this.deps.jobs.dispatch({
+      mode: "run",
+      argv: item.argv,
+      timeoutS: this.timeoutFor(item.requestedTimeoutS),
+      approval: { pending: item.id, approver, created: item.createdAt },
+    });
+    const kept = certainlyNotRun(outcome) && this.queue.restore(item);
+    if (kept) this.deps.changed();
+    this.recordOutcome(item, approver, outcome);
+    return toResult(item, outcome, kept);
+  }
+
+  deny(id: string, approver: Approver): DenyResult {
+    const item = this.queue.take(id);
+    if (!item) return { status: "not_found", id };
+    this.deps.audit.record("denied", { ...describe(item), approver });
+    this.deps.logger.info(`deny ${item.id} by ${approver}`);
+    this.deps.changed();
+    return { status: "denied", id, argv: item.argv };
+  }
+
+  /** Drops expired items (they are never executed). */
+  sweep(): void {
+    const expired = this.queue.removeExpired();
+    for (const item of expired) {
+      this.deps.audit.record("expired", describe(item));
+      this.deps.logger.info(`expired ${item.id}`);
+    }
+    if (expired.length > 0) this.deps.changed();
+  }
+
+  /** On shutdown: pending items live in memory only and are dropped, not executed. */
+  dropAll(): void {
+    for (const item of this.queue.clear()) this.deps.audit.record("dropped", describe(item));
+  }
+
+  list(): PendingView[] {
+    const now = this.deps.now();
+    return this.queue.list().map((item) => ({
+      id: item.id,
+      argv: item.argv,
+      requestedBy: item.requestedBy,
+      createdAt: timestamp(item.createdAt),
+      expiresAt: timestamp(item.expiresAt),
+      expiresIn: Math.ceil((item.expiresAt - now) / 1000),
+    }));
+  }
+
+  private timeoutFor(requestedS: number | null): number {
+    return effectiveTimeout(this.deps.settings.current.timeout, requestedS);
+  }
+
+  private recordOutcome(item: PendingApproval, approver: Approver, outcome: JobOutcome): void {
+    const { report, failure } = verdictOf(outcome);
+    this.deps.audit.record(outcome.kind === "rejected" ? "denied" : "approve", {
+      ...describe(item),
+      approver,
+      outcome: outcome.kind,
+      exit: report?.exit,
+      ms: report?.ms,
+      stdout: report?.stdout,
+      error: report?.error ?? failure?.error,
+      detail: failure?.detail,
+    });
+    this.deps.logger.info(`approve ${item.id} by ${approver}: ${outcome.kind}`);
+  }
+}
+
+function describe(item: PendingApproval) {
+  return { argv: item.argv, pending: item.id, tokenLabel: item.requestedBy };
+}
+
+/** The command table may have changed since the request; the agent re-checks paths as well. */
+function revalidate(item: PendingApproval): RejectedError | undefined {
+  try {
+    if (isGated(validateArgv(item.argv))) return undefined;
+    return new RejectedError(ErrorCode.argumentNotAllowed, "not a gated command");
+  } catch (error) {
+    if (error instanceof RejectedError) return error;
+    throw error;
+  }
+}
+
+function notExecuted(
+  item: PendingApproval,
+  failure: { readonly error: ErrorCode; readonly detail?: string },
+  kept: boolean,
+): ApprovalResult {
+  return { status: "not_executed", id: item.id, argv: item.argv, ...failure, kept };
+}
+
+function toResult(item: PendingApproval, outcome: JobOutcome, kept: boolean): ApprovalResult {
+  if (outcome.kind === "lost") return { status: "unknown", id: item.id, argv: item.argv };
+  const { report, failure } = verdictOf(outcome);
+  return report
+    ? { status: "executed", id: item.id, argv: item.argv, body: report }
+    : notExecuted(item, failure, kept);
+}

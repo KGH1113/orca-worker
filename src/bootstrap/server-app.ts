@@ -1,0 +1,163 @@
+import type { AuditTrail } from "../application/ports/audit.ts";
+import type { Logger } from "../application/ports/logger.ts";
+import type { WebAssets } from "../application/ports/web-assets.ts";
+import { ActivityFeed } from "../application/server/activity-feed.ts";
+import { ApprovalService } from "../application/server/approval-service.ts";
+import { DashboardAccess } from "../application/server/dashboard-access.ts";
+import { RunCommand } from "../application/server/run-command.ts";
+import {
+  type ReloadResult,
+  type ServerSettings,
+  SettingsStore,
+} from "../application/server/settings.ts";
+import { JsonlAuditLog } from "../infrastructure/audit/jsonl-audit-log.ts";
+import { loadServerConfig } from "../infrastructure/config/server-config.ts";
+import { LineLogger, type LogSink } from "../infrastructure/logging/line-logger.ts";
+import { SecretRedactor } from "../infrastructure/logging/secret-redactor.ts";
+import { argon2Passphrases } from "../infrastructure/security/argon2-passphrases.ts";
+import { loadWebAssets } from "../infrastructure/web-assets/load-web-assets.ts";
+import type { AdminStatus } from "../interfaces/admin/admin-api.ts";
+import { type AdminHost, AdminSocket } from "../interfaces/admin/admin-socket.ts";
+import { AgentEndpoint } from "../interfaces/agent-link/agent-endpoint.ts";
+import { AgentGateway } from "../interfaces/agent-link/agent-gateway.ts";
+import { PROTOCOL_VERSION } from "../interfaces/agent-link/protocol.ts";
+import { DEFAULT_TIMINGS, type ProtocolTimings } from "../interfaces/agent-link/timings.ts";
+import { dashboardRoutes } from "../interfaces/dashboard/dashboard-routes.ts";
+import { EventStream } from "../interfaces/dashboard/event-stream.ts";
+import { snapshotJson } from "../interfaces/dashboard/snapshot.ts";
+import { HttpServer } from "../interfaces/http/http-server.ts";
+import { Responder } from "../interfaces/http/responder.ts";
+import { Router } from "../interfaces/http/router.ts";
+import { agentRoutes } from "../interfaces/http/routes/agent.ts";
+import { healthRoutes } from "../interfaces/http/routes/health.ts";
+import { runRoutes } from "../interfaces/http/routes/run.ts";
+import { Signal } from "../shared/concurrency.ts";
+import { BUILD, VERSION } from "../shared/version.ts";
+
+const SWEEP_INTERVAL_MS = 2000;
+
+export interface ServerOptions {
+  readonly now?: () => number;
+  readonly timings?: Partial<ProtocolTimings>;
+  readonly logSink?: LogSink;
+  readonly assets?: WebAssets;
+}
+
+/** Composition root of the server: the only place where ports meet their implementations. */
+export class ServerApp implements AdminHost {
+  readonly logger: Logger;
+  readonly gateway: AgentGateway;
+  readonly approvals: ApprovalService;
+  private readonly settings: SettingsStore;
+  private readonly access: DashboardAccess;
+  private readonly auditLog: JsonlAuditLog;
+  private readonly agents: AgentEndpoint;
+  private readonly events: EventStream;
+  private readonly http: HttpServer;
+  private readonly admin: AdminSocket;
+  private sweeper: ReturnType<typeof setInterval> | undefined;
+
+  static async create(initial: ServerSettings, options: ServerOptions = {}): Promise<ServerApp> {
+    return new ServerApp(initial, options.assets ?? (await loadWebAssets()), options);
+  }
+
+  private constructor(initial: ServerSettings, assets: WebAssets, options: ServerOptions) {
+    const now = options.now ?? Date.now;
+    const timings = { ...DEFAULT_TIMINGS, ...options.timings };
+    const changes = new Signal();
+    const changed = changes.emit;
+
+    const redactor = new SecretRedactor(() => [
+      ...this.settings.current.tokens.map((credential) => credential.token),
+      ...this.settings.current.agents.map((credential) => credential.token),
+      ...this.access.secrets(),
+    ]);
+    const logger = new LineLogger(redactor, options.logSink);
+    const settings = new SettingsStore(initial, loadServerConfig, logger);
+    this.logger = logger;
+    this.settings = settings;
+    this.access = new DashboardAccess({ now, settings, passphrases: argon2Passphrases });
+    this.auditLog = new JsonlAuditLog(initial.auditPath, redactor);
+    const activity = new ActivityFeed(this.auditLog, now, changed);
+    const audit: AuditTrail = activity;
+
+    this.gateway = new AgentGateway({ timings, audit, logger, changed });
+    const { gateway } = this;
+    this.agents = new AgentEndpoint({ gateway, settings, timings, audit, logger });
+    this.approvals = new ApprovalService({ now, jobs: gateway, settings, audit, logger, changed });
+    const { approvals, access } = this;
+    const runCommand = new RunCommand({ jobs: gateway, approvals, settings });
+
+    const snapshot = () => snapshotJson({ approvals, agents: gateway, activity, redactor });
+    this.events = new EventStream(changes, snapshot);
+    const { events } = this;
+    const responder = new Responder(audit, redactor);
+    const router = new Router(
+      [
+        runRoutes({ settings, runCommand, agents: gateway, audit, logger, responder }),
+        healthRoutes({ settings, agents: gateway, audit, responder }),
+        agentRoutes({ settings, responder }),
+        dashboardRoutes({
+          access,
+          approvals,
+          events,
+          snapshot,
+          assets,
+          audit,
+          redactor,
+          responder,
+        }),
+      ],
+      responder,
+    );
+    const websocket = this.agents.handlers();
+    this.http = new HttpServer({ router, responder, websocket, audit, logger });
+    this.admin = new AdminSocket(this, initial.adminSocket);
+  }
+
+  get port(): number {
+    return this.http.port;
+  }
+
+  get urls(): string[] {
+    return this.http.urls;
+  }
+
+  async start(): Promise<void> {
+    const { bind, port } = this.settings.current;
+    this.http.listen(bind, port);
+    await this.admin.start();
+    this.sweeper = setInterval(() => this.approvals.sweep(), SWEEP_INTERVAL_MS);
+  }
+
+  async stop(): Promise<void> {
+    clearInterval(this.sweeper);
+    this.events.stop();
+    this.agents.shutdown();
+    await this.http.stop();
+    await this.admin.stop();
+    this.approvals.dropAll();
+    this.auditLog.close();
+  }
+
+  /** Re-reads the config (SIGHUP, `orca-worker reload`). On error the previous config stays. */
+  reload(): ReloadResult {
+    const before = this.settings.current.dashboard.passphraseHash;
+    const result = this.settings.reload();
+    if (this.settings.current.dashboard.passphraseHash !== before) this.access.revokeAll();
+    this.events.prune();
+    this.agents.dropRevoked();
+    return result;
+  }
+
+  status(): AdminStatus {
+    return {
+      version: VERSION,
+      build: BUILD,
+      protocol: PROTOCOL_VERSION,
+      listening: this.urls,
+      pending: this.approvals.size,
+      agent: this.gateway.info,
+    };
+  }
+}

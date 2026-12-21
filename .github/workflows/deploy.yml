@@ -1,0 +1,74 @@
+name: Deploy
+
+# Builds the tested commit as a standalone linux-x64 binary, uploads it over Tailscale and switches
+# the systemd user service. Where it goes is only known to the repository secrets:
+#   DEPLOY_HOST, DEPLOY_USER             the server's Tailscale name and login
+#   TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET  OAuth client whose tag may use Tailscale SSH to it
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and switch release
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ github.sha }}
+      TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Only the tip of main is deployed
+        run: |
+          set -Eeuo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]]
+          git fetch --force --no-tags --depth=1 origin main
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$SHA" ]]; then
+            echo "::error::main moved on; the newer commit deploys itself."
+            exit 1
+          fi
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - run: bun install --frozen-lockfile --production
+
+      - name: Build
+        id: build
+        run: |
+          set -Eeuo pipefail
+          mkdir -p dist/release
+          bun scripts/build.ts --target bun-linux-x64 --sha "$SHA" --outfile dist/release/orca-worker
+          ./dist/release/orca-worker version | grep -F "build $SHA "
+          install -m 0644 deploy/linux/orca-worker.service dist/release/
+          tar -C dist/release -czf dist/orca-worker.tar.gz orca-worker orca-worker.service
+          echo "sha256=$(sha256sum dist/orca-worker.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:gh-runner
+          ping: ${{ secrets.DEPLOY_HOST }}
+
+      - name: Upload
+        run: |
+          tailscale ssh "$TARGET" \
+            "umask 077 && mkdir -p ~/.local/share/orca-worker/incoming && cat > ~/.local/share/orca-worker/incoming/$SHA.tar.gz" \
+            < dist/orca-worker.tar.gz
+
+      - name: Switch release
+        env:
+          ARTIFACT_SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          tailscale ssh "$TARGET" bash -s -- "$SHA" "$ARTIFACT_SHA256" \
+            < deploy/linux/activate-release.sh
