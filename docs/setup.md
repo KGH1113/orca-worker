@@ -101,7 +101,26 @@ orca-worker deny <id>
 
 토큰이 새어 나갔다면 `revoke-token`부터 실행하세요. 돌고 있는 server에 바로 적용됩니다.
 
-## 7. GitHub Actions로 배포 (선택)
+## 7. 인터넷에서 호출하기 (선택)
+
+호출자를 Tailscale에 넣을 수 없으면 Cloudflare Tunnel로 `/run`과 `/health`만 엽니다. 대시보드와 agent 연결은 밖에서 보이지 않습니다. server에 nginx와 터널이 이미 있어야 합니다.
+
+```sh
+sudo python3 -I deploy/linux/publish-api.py --hostname orca.example.com
+cloudflared tunnel route dns <터널 이름> orca.example.com
+```
+
+중간에 실패하면 nginx와 터널 설정을 원래대로 되돌립니다.
+
+Cloudflare는 100초쯤 지나면 응답을 끊습니다. 그 전에 결과를 받도록 `config.json`의 제한 시간을 줄이고 `orca-worker reload`를 실행하세요.
+
+```json
+"timeout": { "default_s": 90, "max_s": 90 }
+```
+
+이제 토큰을 가진 쪽은 어디서든 허용한 저장소의 터미널에 입력할 수 있습니다. 암호처럼 다루세요.
+
+## 8. GitHub Actions로 배포 (선택)
 
 저장소에 아래 값을 넣으면 `main`에 푸시할 때마다 테스트를 거쳐 server에 배포합니다. 새 버전이 뜨지 않으면 이전 버전으로 되돌립니다.
 

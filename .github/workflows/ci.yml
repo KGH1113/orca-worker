@@ -41,6 +41,7 @@ jobs:
           for script in deploy/linux/activate-release.sh deploy/macos/install-agent.sh; do
             bash -n "$script"
           done
+          python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' deploy/linux/publish-api.py
 
       - name: Standalone binary
         run: |
