@@ -275,6 +275,8 @@ describe("live updates", () => {
       );
       await h.agent?.stop(0);
       await until(() => events.last()?.agent === null, 2000, "agent snapshot");
+      const about = events.last()?.activity.filter((item) => item.pending === id);
+      expect(about?.map(({ event }) => event)).toEqual(["approve", "pending"]);
       expectNoSecrets(JSON.stringify(events.snapshots));
       expect(JSON.stringify(events.snapshots)).not.toContain(tab.csrf);
       await events.close();

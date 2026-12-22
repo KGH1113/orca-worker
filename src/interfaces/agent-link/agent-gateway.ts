@@ -116,6 +116,7 @@ export class AgentGateway implements JobDispatcher, AgentDirectory {
     const body = "body" in frame.result ? frame.result.body : undefined;
     this.deps.audit.record("late_result", {
       argv: abandoned.request.argv,
+      pending: abandoned.request.approval?.pending,
       exit: body?.exit ?? null,
       ms: body?.ms,
       stdout: body?.stdout,

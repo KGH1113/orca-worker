@@ -11,6 +11,8 @@ export interface Activity {
   readonly at: string;
   readonly event: AuditEvent;
   readonly argv: readonly string[] | null;
+  /** Id of the approval request the event belongs to. */
+  readonly pending: string | null;
   /** Token label or approver. */
   readonly actor: string | null;
   readonly outcome: string | null;
@@ -38,6 +40,7 @@ export class ActivityFeed implements AuditTrail {
       at: timestamp(this.now()),
       event,
       argv: entry.argv ?? null,
+      pending: entry.pending ?? null,
       actor: entry.approver ?? entry.tokenLabel ?? null,
       outcome: entry.detail ?? entry.error ?? entry.outcome ?? null,
       exit: entry.exit ?? null,

@@ -54,6 +54,26 @@ describe("server ↔ agent connection", () => {
     }
   }, 15_000);
 
+  test("the late result of an approved command names its request", async () => {
+    const h = await Harness.start();
+    try {
+      const { pending } = (await h.run(["worktree", "rm", "--worktree", `path:${h.l.worktree}`]))
+        .json;
+      h.resetOrcaCalls();
+      h.behave({ sleep: 2 });
+      const approval = h.server.approvals.approve(pending, "cli");
+      await until(() => h.orcaCalls().length === 1, 5000, "orca to start");
+      h.server.gateway.current?.close(4000, "test drop");
+      expect((await approval).status).toBe("unknown");
+      const late = () => h.auditEntries().find((entry) => entry.event === "late_result");
+      await until(() => late() !== undefined, 8000, "late result");
+      expect(late()).toMatchObject({ pending, exit: 0 });
+      expect(h.orcaCalls()).toHaveLength(1);
+    } finally {
+      await h.stop();
+    }
+  }, 15_000);
+
   test("an agent that never acknowledges jobs gets 503 for the caller and is dropped (4008)", async () => {
     const h = await Harness.start({ agent: false, timings: { ackTimeoutMs: 300 } });
     try {
