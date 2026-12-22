@@ -1,5 +1,6 @@
 import * as os from "node:os";
-import type { OrcaExecutor, OrcaOutcome } from "../../application/ports/orca.ts";
+import { z } from "zod";
+import type { OrcaExecutor, OrcaOutcome, TerminalLookup } from "../../application/ports/orca.ts";
 import type { RunReport } from "../../domain/job.ts";
 import { errorKind } from "../../shared/failure.ts";
 import { isRecord } from "../../shared/json.ts";
@@ -10,6 +11,12 @@ const STDOUT_LIMIT_BYTES = 4 * 1024 * 1024;
 const STDERR_LIMIT_BYTES = 1024 * 1024;
 /** After orca exits, how long to wait for pipes a grandchild may still hold. */
 const PIPE_DRAIN_MS = 5000;
+const LOOKUP_TIMEOUT_S = 10;
+
+/** The part of `orca terminal show --json` that says where a terminal is. */
+const terminalSchema = z.object({
+  result: z.object({ terminal: z.object({ handle: z.string(), worktreeId: z.string() }) }),
+});
 
 /** orca error codes that mean the runtime is unreachable or not signed in. */
 const UNAVAILABLE_CODES = new Set([
@@ -98,7 +105,7 @@ export class OrcaProcess implements OrcaExecutor {
       stderr: err.text,
       ms: Math.max(1, Math.round(performance.now() - startedAt)),
     };
-    if (argv.includes("--json")) body.json_valid = isJson(body.stdout);
+    if (argv.includes("--json")) body.json_valid = parseJson(body.stdout) !== undefined;
     if (out.truncated || err.truncated) body.truncated = true;
 
     if (timedOut) return { kind: "timeout", body: { ...body, error: "timeout" } };
@@ -106,6 +113,21 @@ export class OrcaProcess implements OrcaExecutor {
       return { kind: "unavailable", body: { ...body, ok: false, error: "orca unavailable" } };
     }
     return { kind: "ran", body };
+  }
+
+  async findTerminal(handle: string): Promise<TerminalLookup> {
+    const argv = ["terminal", "show", "--terminal", handle, "--json"];
+    const outcome = await this.run(argv, LOOKUP_TIMEOUT_S);
+    if (outcome.kind === "unavailable" || outcome.kind === "timeout") {
+      return { kind: "unavailable", body: { ...outcome.body, error: "orca unavailable" } };
+    }
+    if (outcome.kind !== "ran" || !outcome.body.ok) return { kind: "unknown" };
+    const answer = terminalSchema.safeParse(parseJson(outcome.body.stdout));
+    if (!answer.success) return { kind: "unknown" };
+    const { terminal } = answer.data.result;
+    // An alias could point to another terminal by the time the command runs.
+    if (terminal.handle !== handle) return { kind: "unknown" };
+    return { kind: "found", worktree: terminal.worktreeId };
   }
 
   /** Repos registered in Orca as id → real path, or null when orca cannot be asked. */
@@ -150,25 +172,21 @@ function exitCodeOf(child: Bun.Subprocess): number | null {
   return -(signals[child.signalCode] ?? 1);
 }
 
-function isJson(text: string): boolean {
+/** The parsed document, or undefined when the text is not JSON. */
+function parseJson(text: string): unknown {
   try {
-    JSON.parse(text);
-    return true;
+    return JSON.parse(text);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 /** orca reports its errors either as `{"error":{"code":…}}` on stdout or `error: <code>: …` on stderr. */
 function reportsUnavailable(body: RunReport): boolean {
   if (body.exit === 0 || body.exit === null) return false;
-  let code: unknown;
-  try {
-    const document: unknown = JSON.parse(body.stdout);
-    if (isRecord(document) && isRecord(document.error)) code = document.error.code;
-  } catch {
-    // Not JSON; look at stderr.
-  }
-  code ??= /^error: ([a-z_]+):/m.exec(body.stderr)?.[1];
+  const document = parseJson(body.stdout);
+  const code =
+    (isRecord(document) && isRecord(document.error) ? document.error.code : undefined) ??
+    /^error: ([a-z_]+):/m.exec(body.stderr)?.[1];
   return typeof code === "string" && UNAVAILABLE_CODES.has(code);
 }

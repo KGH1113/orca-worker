@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { cleanup, Harness, TOKEN, until } from "../support/harness.ts";
+import { cleanup, Harness, placeTerminals, TOKEN, until } from "../support/harness.ts";
 
 afterAll(cleanup);
 
@@ -136,6 +136,48 @@ describe("POST /run", () => {
     expect(h.orcaCalls()).toHaveLength(0);
   });
 
+  test("terminal commands only reach terminals of an allowed repo", async () => {
+    placeTerminals(h.l, {
+      inside: `repo-1::${h.l.worktree}`,
+      foreign: `repo-2::${h.l.worktree}`,
+      escaped: `repo-1::${h.l.outside}`,
+    });
+    const send = (handle: string) =>
+      h.run(["terminal", "send", "--terminal", handle, "--text", "make test", "--enter"]);
+    const ran = () => h.orcaCalls().filter(({ argv }) => (argv as string[])[1] !== "show");
+
+    const refusals = {
+      foreign: "--terminal: repo id not in allowlist",
+      escaped: "--terminal: path outside repo allowlist",
+      missing: "--terminal: no such terminal",
+    };
+    for (const [handle, detail] of Object.entries(refusals)) {
+      const refused = { ok: false, error: "argument not allowed", detail };
+      expect(await send(handle)).toMatchObject({ status: 403, json: refused });
+      const closed = await h.run(["terminal", "close", "--terminal", handle]);
+      expect(closed).toMatchObject({ status: 403, json: refused });
+    }
+    expect(ran()).toHaveLength(0);
+
+    expect((await send("inside")).status).toBe(200);
+    expect(ran()).toHaveLength(1);
+  });
+
+  test("when Orca cannot place a terminal, nothing is sent to it", async () => {
+    const send = () => h.run(["terminal", "send", "--terminal", "active", "--text", "x"]);
+    const ran = () => h.orcaCalls().filter(({ argv }) => (argv as string[])[1] !== "show");
+
+    // An alias: orca answers for whichever terminal it stands for right now.
+    const terminal = { handle: "term_1", worktreeId: `repo-1::${h.l.worktree}` };
+    h.behave({ stdout: JSON.stringify({ ok: true, result: { terminal } }) });
+    expect((await send()).status).toBe(403);
+    h.behave({ stdout: "not json" });
+    expect((await send()).status).toBe(403);
+    h.behave({ stdout: '{"ok":false,"error":{"code":"runtime_unavailable"}}', exit: 1 });
+    expect(await send()).toMatchObject({ status: 503, json: { error: "orca unavailable" } });
+    expect(ran()).toHaveLength(0);
+  });
+
   test("unknown routes are 404 and wrong methods 405 with Allow", async () => {
     const unknown = await h.request("GET", "/nope");
     expect(unknown.status).toBe(404);
@@ -150,7 +192,7 @@ describe("POST /run", () => {
     h.behave({ sleep: 0.3 });
     const responses = await Promise.all(
       Array.from({ length: 12 }, (_, i) =>
-        h.run(["terminal", "send", "--terminal", `term_${i}`, "--text", "x".repeat(500)]),
+        h.run(["worktree", "create", "--repo=id:repo-1", `--name=${i}`, "--comment=".padEnd(500)]),
       ),
     );
     expect(h.auditEntries().length).toBeGreaterThan(0); // every line parsed

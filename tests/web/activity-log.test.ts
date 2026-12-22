@@ -119,6 +119,7 @@ describe("card", () => {
     expect(explain("flag not allowed for terminal send: --json")).toBe("쓸 수 없는 플래그 --json");
     expect(explain("worktree rm requires --worktree")).toBe("빠진 플래그 --worktree");
     expect(explain("--worktree: path outside repo allowlist")).toBe("허용한 저장소 밖의 경로");
+    expect(explain("--terminal: no such terminal")).toBe("없는 터미널");
     expect(explain("--name: invalid value")).toBe("잘못 쓴 플래그 --name");
     expect(explain("worktree: allowed subcommands are list, show")).toBe(
       "허용하지 않는 명령 worktree",

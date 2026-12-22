@@ -109,6 +109,11 @@ export function layout() {
 }
 export type Layout = ReturnType<typeof layout>;
 
+/** Terminals the fake orca knows, as handle → `<repo id>::<path>`. */
+export function placeTerminals(l: Layout, terminals: Record<string, string>): void {
+  fs.writeFileSync(path.join(l.state, "terminals.json"), JSON.stringify(terminals));
+}
+
 export function serverDocument(l: Layout, overrides: Record<string, unknown> = {}) {
   return {
     bind: ["127.0.0.1"],

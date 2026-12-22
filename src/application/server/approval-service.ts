@@ -198,7 +198,7 @@ function describe(item: PendingApproval) {
 /** The command table may have changed since the request; the agent re-checks paths as well. */
 function revalidate(item: PendingApproval): RejectedError | undefined {
   try {
-    if (isGated(validateArgv(item.argv))) return undefined;
+    if (isGated(validateArgv(item.argv).key)) return undefined;
     return new RejectedError(ErrorCode.argumentNotAllowed, "not a gated command");
   } catch (error) {
     if (error instanceof RejectedError) return error;

@@ -90,7 +90,14 @@ describe("validateArgv with a repo policy", () => {
       [["orchestration", "status"], "orchestration status"],
       [["worktree", "rm", "--worktree", worktree], "worktree rm"],
     ];
-    for (const [argv, key] of cases) expect(accept(argv)).toBe(key);
+    for (const [argv, key] of cases) expect(accept(argv).key).toBe(key);
+  });
+
+  test("reports the terminal a command acts on, however it is written", () => {
+    const text = "--text=--terminal=other";
+    expect(accept(["terminal", "send", "--terminal", "term_a", text]).terminal).toBe("term_a");
+    expect(accept(["terminal", "send", text, "--terminal=term_a"]).terminal).toBe("term_a");
+    expect(accept(["terminal", "close", "--worktree", worktree]).terminal).toBeUndefined();
   });
 
   test("refuses unknown verbs and subcommands", () => {
@@ -204,10 +211,11 @@ describe("validateArgv with a repo policy", () => {
 });
 
 test("without a policy (server) only shapes are checked; ids and real paths are the agent's job", () => {
-  expect(validateArgv(["worktree", "show", "--worktree", "path:/etc"])).toBe("worktree show");
-  expect(validateArgv(["worktree", "create", "--repo", "id:any-uuid", "--name", "x"])).toBe(
-    "worktree create",
-  );
+  const accepted = [
+    ["worktree", "show", "--worktree", "path:/etc"],
+    ["worktree", "create", "--repo", "id:any-uuid", "--name", "x"],
+  ];
+  for (const argv of accepted) expect(() => validateArgv(argv)).not.toThrow();
   const refused = [
     ["worktree", "show", "--worktree", "path:relative"],
     ["worktree", "create", "--repo", "id:../x", "--name", "x"],

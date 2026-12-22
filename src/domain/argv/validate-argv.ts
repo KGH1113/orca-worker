@@ -13,8 +13,15 @@ for (const key of Object.keys(COMMANDS)) {
   else VERBS.set(verb, (VERBS.get(verb) ?? new Set<string>()).add(subcommand));
 }
 
+/** What a valid argv asks for. */
+export interface ValidCommand {
+  readonly key: CommandKey;
+  /** The handle of the terminal it acts on, if any. */
+  readonly terminal: string | undefined;
+}
+
 /**
- * Validates argv and returns its command key, or throws RejectedError.
+ * Validates argv and returns the command it holds, or throws RejectedError.
  *
  * orca treats every token that does not start with `--` as part of the command path and reads a
  * value that starts with `--` as a new flag. Only the strict shape "verb [subcommand], then known
@@ -24,7 +31,7 @@ for (const key of Object.keys(COMMANDS)) {
  * checked for shape only; the agent passes its repo policy so repo ids and real paths are
  * checked as well.
  */
-export function validateArgv(argv: readonly string[], policy?: RepoPolicy): CommandKey {
+export function validateArgv(argv: readonly string[], policy?: RepoPolicy): ValidCommand {
   const { key, flags } = splitCommand(argv);
 
   const rejected = argv.find(isRejectedFlag);
@@ -32,6 +39,7 @@ export function validateArgv(argv: readonly string[], policy?: RepoPolicy): Comm
 
   const spec: CommandSpec = COMMANDS[key];
   const seen = new Set<string>();
+  let terminal: string | undefined;
   for (let i = 0; i < flags.length; ) {
     const token = flags[i] as string;
     if (!token.startsWith("--")) {
@@ -50,7 +58,9 @@ export function validateArgv(argv: readonly string[], policy?: RepoPolicy): Comm
       i += 1;
       continue;
     }
-    checkValue(name, kind, inline ?? separateValue(name, flags[i + 1]), policy);
+    const value = inline ?? separateValue(name, flags[i + 1]);
+    checkValue(name, kind, value, policy);
+    if (kind === "terminal") terminal = value;
     if (inline !== undefined && isRejectedFlag(inline))
       throw notAllowed(clip(splitFlag(inline)[0]));
     i += inline === undefined ? 2 : 1;
@@ -61,7 +71,7 @@ export function validateArgv(argv: readonly string[], policy?: RepoPolicy): Comm
       throw notAllowed(`${key} requires ${group.join(" or ")}`);
     }
   }
-  return key;
+  return { key, terminal };
 }
 
 function separateValue(name: string, next: string | undefined): string {

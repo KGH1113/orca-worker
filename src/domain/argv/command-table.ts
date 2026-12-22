@@ -2,7 +2,16 @@ import { sha256Hex } from "../../shared/crypto.ts";
 import { canonicalJson } from "../../shared/json.ts";
 
 /** How a flag's value is checked. `bool` flags take no value; an array lists allowed values. */
-export type NamedKind = "bool" | "text" | "number" | "ident" | "name" | "ref" | "repo" | "worktree";
+export type NamedKind =
+  | "bool"
+  | "text"
+  | "number"
+  | "ident"
+  | "name"
+  | "ref"
+  | "repo"
+  | "worktree"
+  | "terminal";
 export type ArgKind = NamedKind | readonly string[];
 
 export interface CommandSpec {
@@ -64,7 +73,7 @@ export const COMMANDS = {
   },
   "terminal send": {
     flags: {
-      "--terminal": "ident",
+      "--terminal": "terminal",
       "--text": "text",
       "--enter": "bool",
       "--interrupt": "bool",
@@ -76,7 +85,7 @@ export const COMMANDS = {
   },
   "terminal close": {
     flags: {
-      "--terminal": "ident",
+      "--terminal": "terminal",
       "--tab": "bool",
       "--worktree": "worktree",
       "--all": "bool",

@@ -25,7 +25,7 @@ export class RunCommand {
 
   /** Throws RejectedError before anything is sent when the argv is not allowed. */
   async execute({ argv, timeoutS, requestedBy }: RunCommandRequest): Promise<RunCommandResult> {
-    if (isGated(validateArgv(argv))) {
+    if (isGated(validateArgv(argv).key)) {
       return this.deps.approvals.request(argv, requestedBy, timeoutS);
     }
     const outcome = await this.deps.jobs.dispatch({
