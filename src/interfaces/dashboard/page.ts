@@ -9,6 +9,8 @@ const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
+  // The fonts are embedded in the style sheet.
+  "font-src data:",
   "connect-src 'self'",
   "img-src data:",
   "form-action 'none'",
@@ -46,7 +48,8 @@ export class DashboardPage {
     this.head =
       `<!doctype html><html lang="ko"><head><meta charset="utf-8">` +
       `<meta name="viewport" content="width=device-width,initial-scale=1">` +
-      `<meta name="color-scheme" content="light dark"><title>orca-worker</title>` +
+      `<meta name="color-scheme" content="dark"><meta name="theme-color" content="#131315">` +
+      `<title>orca-worker</title>` +
       `<link rel="icon" href="data:,"><link rel="stylesheet" href="${style}">` +
       `<script type="module" src="${script}"></script></head><body><div id="root"></div>` +
       `<script type="application/json" id="${BOOT_ELEMENT}">`;

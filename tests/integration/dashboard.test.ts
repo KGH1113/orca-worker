@@ -117,6 +117,7 @@ describe("page and assets", () => {
     const csp = page.headers.get("content-security-policy") ?? "";
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("font-src data:");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).not.toContain("unsafe");
     expect(page.headers.get("cache-control")).toBe("no-store");

@@ -115,6 +115,8 @@ bun run typecheck
 bun run check
 ```
 
+대시보드 글꼴에는 화면 문구에 쓰인 글자만 들어 있습니다. 문구에 새 글자가 생기면 테스트가 알려 주고, `bun run fonts`로 다시 만듭니다.
+
 의존성은 안쪽으로만 향합니다. `tests/architecture.test.ts`가 이 규칙을 검사합니다.
 
 | 폴더 | 역할 |

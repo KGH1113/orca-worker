@@ -1,0 +1,153 @@
+.icon.spinner {
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+/* What takes the place of the buttons settles in. */
+.status,
+.status + button {
+  animation: settle var(--base) var(--ease-out);
+}
+
+@keyframes settle {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+/* A new line in the log pushes the others down. */
+.log li.fresh {
+  animation: push var(--slow) var(--ease-out);
+}
+
+@keyframes push {
+  from {
+    margin-top: -45px;
+    opacity: 0;
+  }
+}
+
+/* Lines open and close where the browser can animate to a natural height. */
+:root {
+  interpolate-size: allow-keywords;
+}
+
+details::details-content {
+  height: 0;
+  overflow: clip;
+  transition:
+    height var(--base) var(--ease-out),
+    content-visibility var(--base) allow-discrete;
+}
+
+details[open]::details-content {
+  height: auto;
+}
+
+/*
+ * A new request rises into place. A finished one fades while its name moves to its line in the
+ * log. What stays only makes room.
+ */
+.card {
+  view-transition-class: card;
+}
+
+.card h3 span,
+.line b {
+  view-transition-class: name;
+}
+
+.computer {
+  view-transition-name: computer;
+}
+
+.log {
+  view-transition-name: log;
+}
+
+.top-bar {
+  view-transition-name: top-bar;
+}
+
+::view-transition-group(*) {
+  animation-duration: var(--slow);
+  animation-timing-function: var(--ease-move);
+}
+
+/* What stays makes room first, so that nothing shows through a card on its way in. */
+::view-transition-group(log),
+::view-transition-group(computer) {
+  animation-timing-function: var(--ease-out);
+}
+
+::view-transition-group(.name) {
+  z-index: 1;
+}
+
+::view-transition-group(top-bar) {
+  z-index: 2;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--fast);
+}
+
+/* The log starts out looking the same, so there is nothing to fade. */
+::view-transition-old(log) {
+  display: none;
+}
+
+::view-transition-new(log) {
+  animation: none;
+}
+
+::view-transition-new(.card):only-child,
+::view-transition-new(.name):only-child {
+  animation:
+    appear var(--fast) 60ms linear backwards,
+    rise var(--slow) 60ms var(--ease-out) backwards;
+}
+
+::view-transition-old(.card):only-child,
+::view-transition-old(.name):only-child {
+  animation: leave var(--base) var(--ease-out) forwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(8px);
+  }
+}
+
+@keyframes leave {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+/* Reduced motion cuts every duration to nothing; see tokens.css. Only this has to go on. */
+@media (prefers-reduced-motion: reduce) {
+  .icon.spinner {
+    animation: breathe 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.35;
+  }
+}

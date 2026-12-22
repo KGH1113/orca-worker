@@ -1,0 +1,56 @@
+/*
+ * A dark graphite app with one copper accent. The accent marks what is the person's to do or was
+ * decided by them; green, amber and red only say how something ended.
+ */
+:root {
+  color-scheme: dark;
+
+  --app: #131315;
+  --panel: #1c1c1f;
+  --raised: #212124;
+  /* Wells and controls are a light fill over their surface, never a dark hole. */
+  --well: rgb(255 255 255 / 4%);
+  --fill: rgb(255 255 255 / 7.5%);
+  --fill-hover: rgb(255 255 255 / 11.5%);
+  --line: rgb(255 255 255 / 7%);
+
+  --text: #f5f5f7;
+  --text-soft: #b3b3bd;
+  --text-faint: #8e8e99;
+
+  --accent: #d9a066;
+  --accent-hover: #e3b07b;
+  --accent-text: #e2b98f;
+  --accent-ring: rgb(217 160 102 / 50%);
+  --on-accent: #1d140b;
+
+  --good: #42c784;
+  --unclear: #f5a524;
+  --bad: #f2726f;
+
+  --radius-control: 9px;
+  --radius-panel: 12px;
+  --radius-card: 14px;
+  --lift: inset 0 1px 0 rgb(255 255 255 / 5%), 0 8px 24px rgb(0 0 0 / 26%);
+
+  --fast: 120ms;
+  --base: 180ms;
+  --slow: 240ms;
+  --second: 1s;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* Text from outside; see said.tsx. */
+  --system:
+    "Pretendard Variable", pretendard, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --mono: ui-monospace, "SF Mono", sfmono-regular, menlo, consolas, monospace;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 1ms;
+    --base: 1ms;
+    --slow: 1ms;
+    --second: 1ms;
+  }
+}

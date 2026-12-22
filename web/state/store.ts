@@ -3,56 +3,49 @@ import type {
   ApprovalResult,
   BootState,
   DenyResult,
-  PendingView,
   Snapshot,
 } from "../../src/interfaces/dashboard/contract.ts";
+import { renderWithTransition } from "../lib/view-transition.ts";
 import { ApiFailure, type DashboardApi } from "./api.ts";
+import {
+  type ApprovalRequest,
+  answered,
+  type Decision,
+  decided,
+  isWaiting,
+  reconcile,
+} from "./requests.ts";
 
 const SESSION_RETRY_MS = 2000;
-
-export interface PendingItem extends PendingView {
-  /** When it expires on this machine's monotonic clock, so clock skew does not matter. */
-  readonly deadline: number;
-}
-
-export type DecisionKind = "approve" | "deny";
-
-/** What became of a request the user decided on. */
-export interface Decision {
-  readonly key: number;
-  readonly kind: DecisionKind;
-  readonly id: string;
-  readonly argv: readonly string[];
-  /** Null while the request is being handled. */
-  readonly result: ApprovalResult | DenyResult | { readonly status: "failed" } | null;
-}
 
 export interface DashboardState {
   readonly view: BootState["status"];
   /** False while the event stream is reconnecting. */
   readonly live: boolean;
   readonly agent: Snapshot["agent"];
-  readonly pending: readonly PendingItem[];
+  readonly requests: readonly ApprovalRequest[];
   readonly activity: readonly Activity[];
-  readonly decisions: readonly Decision[];
+  /** The request that left the screen for the log last. */
+  readonly filed: string | null;
 }
+
+const SIGNED_OUT: DashboardState = {
+  view: "signed_out",
+  live: true,
+  agent: null,
+  requests: [],
+  activity: [],
+  filed: null,
+};
 
 /**
  * Holds the dashboard state outside React. Unchanged rows keep their object identity between
  * snapshots, so memoized components re-render only for what really changed.
  */
 export class DashboardStore {
-  private state: DashboardState = {
-    view: "signed_out",
-    live: true,
-    agent: null,
-    pending: [],
-    activity: [],
-    decisions: [],
-  };
+  private state = SIGNED_OUT;
   private csrf = "";
   private stream: EventSource | undefined;
-  private nextKey = 0;
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -82,34 +75,40 @@ export class DashboardStore {
     }
   };
 
-  readonly decide = async (item: PendingView, kind: DecisionKind): Promise<void> => {
-    const key = this.nextKey++;
-    const { id, argv } = item;
-    this.update({ decisions: [{ key, kind, id, argv, result: null }, ...this.state.decisions] });
-    let result: Decision["result"];
-    try {
-      result = await this.api[kind](id, this.csrf);
-    } catch (error) {
-      result = { status: "failed" };
-      if (error instanceof ApiFailure && error.status === 401) void this.refreshSession();
-    }
-    this.update({
-      decisions: this.state.decisions.map((decision) =>
-        decision.key === key ? { ...decision, result } : decision,
-      ),
-    });
+  readonly decide = async (request: ApprovalRequest, kind: Decision): Promise<void> => {
+    if (!this.state.requests.includes(request) || !isWaiting(request)) return;
+    const pending = decided(request, kind, Date.now());
+    this.replace(request, pending);
+    const answer = await this.ask(request.id, kind);
+    this.replace(pending, answered(pending, answer, this.state.activity));
   };
 
-  readonly dismiss = (key: number): void => {
-    this.update({ decisions: this.state.decisions.filter((decision) => decision.key !== key) });
+  /** Takes an ended request off the screen; from then on the log shows it. */
+  readonly dismiss = (request: ApprovalRequest): void => {
+    const requests = this.state.requests.filter((other) => other !== request);
+    this.update({ requests, filed: request.id }, renderWithTransition);
   };
+
+  private async ask(id: string, kind: Decision): Promise<ApprovalResult | DenyResult | null> {
+    try {
+      return await this.api[kind](id, this.csrf);
+    } catch (error) {
+      if (error instanceof ApiFailure && error.status === 401) void this.refreshSession();
+      return null;
+    }
+  }
+
+  private replace(old: ApprovalRequest, replacement: ApprovalRequest): void {
+    const requests = this.state.requests.map((other) => (other === old ? replacement : other));
+    this.update({ requests });
+  }
 
   private enter(boot: BootState): void {
     this.stream?.close();
     this.stream = undefined;
     if (boot.status !== "signed_in") {
       this.csrf = "";
-      this.update({ view: boot.status, agent: null, pending: [], activity: [], decisions: [] });
+      this.update({ ...SIGNED_OUT, view: boot.status });
       return;
     }
     this.csrf = boot.csrf;
@@ -138,29 +137,34 @@ export class DashboardStore {
     }
   }
 
-  private apply({ pending, agent, activity }: Snapshot): void {
-    const now = performance.now();
+  private apply(snapshot: Snapshot): void {
+    const { agent, activity } = snapshot;
     const previous = this.state;
-    const items = new Map(previous.pending.map((item) => [item.id, item]));
     const rows = new Map(previous.activity.map((row) => [row.seq, row]));
-    this.update({
-      view: "signed_in",
-      agent: agent?.connectedAt === previous.agent?.connectedAt ? previous.agent : agent,
-      pending: pending.map((item) => {
-        const known = items.get(item.id);
-        return known?.createdAt === item.createdAt
-          ? known
-          : { ...item, deadline: now + item.expiresIn * 1000 };
-      }),
-      activity: activity.map((row) => {
-        const known = rows.get(row.seq);
-        return known?.at === row.at ? known : row;
-      }),
-    });
+    const requests = reconcile(previous.requests, snapshot, performance.now());
+    const arrived = previous.view === "signed_in" && requests.length > previous.requests.length;
+    this.update(
+      {
+        view: "signed_in",
+        agent: agent?.connectedAt === previous.agent?.connectedAt ? previous.agent : agent,
+        requests,
+        activity: activity.map((row) => {
+          const known = rows.get(row.seq);
+          return known?.at === row.at ? known : row;
+        }),
+      },
+      arrived ? renderWithTransition : undefined,
+    );
   }
 
-  private update(patch: Partial<DashboardState>): void {
+  /** The state changes at once; `render` only decides how the page catches up. */
+  private update(
+    patch: Partial<DashboardState>,
+    render: (notify: () => void) => void = (notify) => notify(),
+  ): void {
     this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
+    render(() => {
+      for (const listener of this.listeners) listener();
+    });
   }
 }

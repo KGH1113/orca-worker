@@ -17,16 +17,14 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function secondsLeft(deadline: number): number {
-  return Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
-}
-
-/** Re-renders the caller every second. */
+/** Re-renders the caller only when the number changes. */
 export function useSecondsLeft(deadline: number): number {
-  return useSyncExternalStore(subscribe, () => secondsLeft(deadline));
+  return useSyncExternalStore(subscribe, () =>
+    Math.max(0, Math.ceil((deadline - performance.now()) / 1000)),
+  );
 }
 
 /** Re-renders the caller only once, when the deadline passes. */
 export function useExpired(deadline: number): boolean {
-  return useSyncExternalStore(subscribe, () => secondsLeft(deadline) === 0);
+  return useSyncExternalStore(subscribe, () => deadline <= performance.now());
 }
