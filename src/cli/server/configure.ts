@@ -1,4 +1,4 @@
-/** Commands that create or edit the server config. None of them prints a secret. */
+/** Commands that create or edit the server config. It holds hashes only, no secrets. */
 import * as fs from "node:fs";
 import {
   MAX_CREDENTIALS,
@@ -6,6 +6,7 @@ import {
   TIMEOUT_DEFAULT_S,
   TIMEOUT_MAX_S,
 } from "../../domain/limits.ts";
+import { createToken } from "../../domain/token.ts";
 import { DEFAULT_PORT } from "../../infrastructure/config/defaults.ts";
 import {
   agentEntrySchema,
@@ -16,7 +17,7 @@ import { writePrivateJson } from "../../infrastructure/filesystem/private-json.t
 import { tailscaleAddresses } from "../../infrastructure/network/tailscale.ts";
 import { hashPassphrase } from "../../infrastructure/security/argon2-passphrases.ts";
 import { AdminClient } from "../../interfaces/admin/admin-client.ts";
-import { randomToken } from "../../shared/crypto.ts";
+import { sha256Hex } from "../../shared/crypto.ts";
 import { errorMessage } from "../../shared/failure.ts";
 import { isRecord } from "../../shared/json.ts";
 import { type Command, type CommandInput, flagOption } from "../command.ts";
@@ -25,7 +26,7 @@ import { fail, promptSecret, readLine, serverConfigPath } from "../io.ts";
 export const init: Command = {
   name: "init",
   side: "server",
-  summary: "create a server config (0600) with a generated caller token",
+  summary: "create a server config (0600)",
   run(input) {
     const file = serverConfigPath(input);
     if (fs.existsSync(file)) return fail(`${file} already exists; not overwriting`, 1);
@@ -35,7 +36,7 @@ export const init: Command = {
     const document = {
       bind: ["127.0.0.1", ...tailscale.slice(0, 1)],
       port: DEFAULT_PORT,
-      tokens: [{ label: "primary", token: randomToken() }],
+      tokens: [],
       agents: [],
       dashboard: { passphrase_hash: "", session_ttl_s: 3600 },
       timeout: { default_s: TIMEOUT_DEFAULT_S, max_s: TIMEOUT_MAX_S },
@@ -45,11 +46,61 @@ export const init: Command = {
     console.log(
       `  bind ${document.bind.join(", ")}${tailscale.length > 0 ? "" : " (no Tailscale address found)"}`,
     );
-    console.log("  the caller token (label primary) is only in the file; it is not printed");
-    console.log("next: on the Orca machine run `orca-worker init-agent`, then");
-    console.log("      `orca-worker agent-entry | ssh <server> orca-worker add-agent`,");
-    console.log("      and set a dashboard passphrase with `orca-worker hash-passphrase --write`");
+    console.log("next: set a dashboard passphrase with `orca-worker hash-passphrase --write`,");
+    console.log("      give a caller access with `orca-worker issue-token <label>`,");
+    console.log("      and on the Orca machine run `orca-worker init-agent`, then");
+    console.log("      `orca-worker agent-entry | ssh <server> orca-worker add-agent`");
     return 0;
+  },
+};
+
+export const issueToken: Command = {
+  name: "issue-token",
+  side: "server",
+  args: "<label>",
+  summary: "create a caller token: written to stdout once (pipe only), kept as a hash",
+  async run(input) {
+    const label = input.args[0];
+    if (!label) return fail("usage: orca-worker issue-token <label>");
+    if (process.stdout.isTTY) {
+      return fail(
+        "the token is not printed to a terminal; pipe it into a clipboard, a secret store or " +
+          "an encryption tool, e.g. orca-worker issue-token <label> | age -r <key> -a > token.age",
+      );
+    }
+    const token = createToken();
+    const code = await editServerConfig(
+      input,
+      (document) => {
+        const tokens = entriesOf(document.tokens);
+        if (tokens.some((entry) => entry.label === label)) {
+          throw new Error(`${label} already has a token; use another label or revoke-token first`);
+        }
+        if (tokens.length >= MAX_CREDENTIALS) {
+          throw new Error(`at most ${MAX_CREDENTIALS} tokens; remove one first with revoke-token`);
+        }
+        document.tokens = [...tokens, { label, sha256: sha256Hex(token) }];
+        return `issued a token for ${label}`;
+      },
+      console.error,
+    );
+    if (code === 0) process.stdout.write(token);
+    return code;
+  },
+};
+
+export const revokeToken: Command = {
+  name: "revoke-token",
+  side: "server",
+  args: "<label>",
+  summary: "revoke a caller token",
+  run(input) {
+    const label = input.args[0];
+    if (!label) return fail("usage: orca-worker revoke-token <label>");
+    return editServerConfig(input, (document) => {
+      document.tokens = without(label, entriesOf(document.tokens));
+      return `revoked the token of ${label}`;
+    });
   },
 };
 
@@ -68,7 +119,7 @@ export const addAgent: Command = {
     if (!parsed.success || !isRecord(entry)) return fail("stdin is not a valid agent entry", 1);
     const { label } = parsed.data;
     return editServerConfig(input, (document) => {
-      const agents = Array.isArray(document.agents) ? document.agents.filter(isRecord) : [];
+      const agents = entriesOf(document.agents);
       const replaced = agents.some((agent) => agent.label === label);
       const next = [...agents.filter((agent) => agent.label !== label), entry];
       if (next.length > MAX_CREDENTIALS) {
@@ -89,10 +140,7 @@ export const removeAgent: Command = {
     const label = input.args[0];
     if (!label) return fail("usage: orca-worker remove-agent <label>");
     return editServerConfig(input, (document) => {
-      const agents = Array.isArray(document.agents) ? document.agents.filter(isRecord) : [];
-      const kept = agents.filter((agent) => agent.label !== label);
-      if (kept.length === agents.length) throw new Error(`no agent with label ${label}`);
-      document.agents = kept;
+      document.agents = without(label, entriesOf(document.agents));
       return `removed agent ${label}`;
     });
   },
@@ -127,10 +175,23 @@ export const hashPassphraseCommand: Command = {
   },
 };
 
+type Entry = Record<string, unknown>;
+
+function entriesOf(list: unknown): Entry[] {
+  return Array.isArray(list) ? list.filter(isRecord) : [];
+}
+
+function without(label: string, entries: readonly Entry[]): Entry[] {
+  const kept = entries.filter((entry) => entry.label !== label);
+  if (kept.length === entries.length) throw new Error(`nothing is registered as ${label}`);
+  return kept;
+}
+
 /** Edits the config file, validates the result, writes it 0600 and reloads a running server. */
 async function editServerConfig(
   input: CommandInput,
   edit: (document: Record<string, unknown>) => string,
+  say: (line: string) => void = console.log,
 ): Promise<number> {
   const file = serverConfigPath(input);
   let document: Record<string, unknown>;
@@ -144,12 +205,12 @@ async function editServerConfig(
     return fail(errorMessage(error), 1);
   }
   writePrivateJson(file, document);
-  console.log(summary);
+  say(summary);
   try {
     const result = await new AdminClient(loadServerConfig(file).adminSocket).reload();
-    console.log(result.ok ? "applied to the running server" : `reload failed: ${result.error}`);
+    say(result.ok ? "applied to the running server" : `reload failed: ${result.error}`);
   } catch {
-    console.log("no running server; the change applies on next start");
+    say("no running server; the change applies on next start");
   }
   return 0;
 }

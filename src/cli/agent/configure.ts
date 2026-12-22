@@ -3,10 +3,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import type { AgentSettings } from "../../application/agent/settings.ts";
 import { TIMEOUT_MAX_S } from "../../domain/limits.ts";
+import { createToken } from "../../domain/token.ts";
 import { loadAgentConfig, parseAgentConfig } from "../../infrastructure/config/agent-config.ts";
 import { writePrivateJson } from "../../infrastructure/filesystem/private-json.ts";
 import { tailscaleAddresses } from "../../infrastructure/network/tailscale.ts";
-import { randomToken } from "../../shared/crypto.ts";
+import { sha256Hex } from "../../shared/crypto.ts";
 import { errorMessage } from "../../shared/failure.ts";
 import { type Command, flagOption, stringOption } from "../command.ts";
 import { agentConfigPath, fail } from "../io.ts";
@@ -34,7 +35,7 @@ export const initAgent: Command = {
       if (!label || label === document.label) {
         return fail("--rotate needs a new --label so both tokens can coexist during the switch");
       }
-      document = { ...document, label, token: randomToken() };
+      document = { ...document, label, token: createToken() };
     } else {
       if (fs.existsSync(file))
         return fail(`${file} already exists; use --rotate to replace the token`, 1);
@@ -46,7 +47,7 @@ export const initAgent: Command = {
       document = {
         server,
         label: label ?? defaultLabel(),
-        token: randomToken(),
+        token: createToken(),
         orca_bin: Bun.which("orca") ?? DEFAULT_ORCA_BIN,
         repos: [],
         timeout_max_s: TIMEOUT_MAX_S,
@@ -62,7 +63,7 @@ export const initAgent: Command = {
     console.log(
       `${rotate ? "rotated the token in" : "created"} ${file} (0600, label ${document.label})`,
     );
-    console.log("register it on the server without printing the token:");
+    console.log("register it on the server:");
     console.log(
       "  orca-worker agent-entry | ssh <user>@<server> '~/.local/bin/orca-worker add-agent'",
     );
@@ -80,15 +81,9 @@ export const initAgent: Command = {
 export const agentEntry: Command = {
   name: "agent-entry",
   side: "agent",
-  summary: "print this agent's entry for the server as JSON (pipe only: it contains the token)",
+  summary: "print this agent's entry for the server as JSON (it holds a hash, not the token)",
   options: { "allow-from": { type: "string" } },
   run(input) {
-    if (process.stdout.isTTY) {
-      return fail(
-        "the entry contains the token and is not printed to a terminal; pipe it: " +
-          "orca-worker agent-entry | ssh <server> '~/.local/bin/orca-worker add-agent'",
-      );
-    }
     let config: AgentSettings;
     try {
       config = loadAgentConfig(agentConfigPath(input));
@@ -105,9 +100,8 @@ export const agentEntry: Command = {
     if (allowFrom.length === 0) {
       return fail("cannot find this machine's Tailscale addresses; pass --allow-from <ip>[,<ip>]");
     }
-    process.stdout.write(
-      `${JSON.stringify({ label: config.label, token: config.token, allow_from: allowFrom })}\n`,
-    );
+    const { label, token } = config;
+    console.log(JSON.stringify({ label, sha256: sha256Hex(token), allow_from: allowFrom }));
     return 0;
   },
 };

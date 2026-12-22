@@ -4,22 +4,21 @@ import { VERSION } from "../../src/shared/version.ts";
 import {
   AGENT_TOKEN,
   cleanup,
+  credential,
   expectNoSecrets,
   Harness,
   rawAgent,
   serverDocument,
   TOKEN,
   TOKEN2,
+  UNKNOWN_TOKEN,
   writeConfig,
 } from "../support/harness.ts";
 
 afterAll(cleanup);
 
 const TWO_TOKENS = {
-  tokens: [
-    { label: "primary", token: TOKEN },
-    { label: "next", token: TOKEN2 },
-  ],
+  tokens: [credential("primary", TOKEN), credential("next", TOKEN2)],
 };
 
 describe("authentication", () => {
@@ -33,7 +32,9 @@ describe("authentication", () => {
     const body = { argv: ["status"] };
     const unauthorized = [
       h.request("POST", "/run", { body }),
-      h.request("POST", "/run", { token: "x".repeat(40), body }),
+      h.request("POST", "/run", { token: UNKNOWN_TOKEN, body }),
+      // Knowing what the server stores is not enough.
+      h.request("POST", "/run", { token: credential("primary", TOKEN).sha256, body }),
       h.request("POST", "/run", {
         body,
         headers: { authorization: `Basic ${btoa(`u:${TOKEN}`)}` },
@@ -49,6 +50,18 @@ describe("authentication", () => {
     for (const response of await Promise.all(unauthorized)) expect(response.status).toBe(401);
     expect((await h.request("POST", "/run", { token: TOKEN, body })).status).toBe(200);
     expect((await h.request("POST", "/run", { token: TOKEN2, body })).status).toBe(200);
+    expectNoSecrets(h.everything());
+  });
+
+  test("a token pasted into a command is blanked out in logs, even one we do not know", async () => {
+    const argv = ["worktree", "create", "--repo=id:repo-1", "--name=x"];
+    const comment = `use ${TOKEN} or ${UNKNOWN_TOKEN.toUpperCase()}`;
+    expect((await h.run([...argv, "--comment", comment])).status).toBe(200);
+    expect(h.auditEntries()).toContainEqual(
+      expect.objectContaining({
+        argv: [...argv, "--comment", "use [REDACTED] or [REDACTED]"],
+      }),
+    );
     expectNoSecrets(h.everything());
   });
 
@@ -81,10 +94,7 @@ describe("rotation and reload", () => {
     try {
       expect((await h.run(["status"], {}, TOKEN)).status).toBe(200);
       expect((await h.run(["status"], {}, TOKEN2)).status).toBe(200);
-      writeConfig(
-        h.configFile,
-        serverDocument(h.l, { tokens: [{ label: "next", token: TOKEN2 }] }),
-      );
+      writeConfig(h.configFile, serverDocument(h.l, { tokens: [credential("next", TOKEN2)] }));
       expect(h.server.reload()).toMatchObject({ ok: true, tokenLabels: ["next"] });
       expect((await h.run(["status"], {}, TOKEN)).status).toBe(401);
       expect((await h.run(["status"], {}, TOKEN2)).status).toBe(200);
@@ -124,7 +134,9 @@ describe("rotation and reload", () => {
 
   test("an agent connecting from outside allow_from gets 403", async () => {
     const h = await Harness.start({
-      server: { agents: [{ label: "agent-a", token: AGENT_TOKEN, allow_from: ["100.64.0.12"] }] },
+      server: {
+        agents: [{ ...credential("agent-a", AGENT_TOKEN), allow_from: ["100.64.0.12"] }],
+      },
       agent: false,
     });
     try {

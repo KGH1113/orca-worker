@@ -29,7 +29,7 @@ export class AgentApp {
     private settings: AgentSettings,
     private readonly options: AgentOptions = {},
   ) {
-    const redactor = new SecretRedactor(() => [this.settings.token]);
+    const redactor = new SecretRedactor();
     const logger = new LineLogger(redactor, options.logSink);
     this.logger = logger;
     this.audit = new JsonlAuditLog(settings.auditPath, redactor);

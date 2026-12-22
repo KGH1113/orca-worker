@@ -11,7 +11,14 @@ import { agent, agentCheck } from "./agent/lifecycle.ts";
 import type { Command, Side } from "./command.ts";
 import { fail } from "./io.ts";
 import { approve, deny, pending, reload, status } from "./server/approvals.ts";
-import { addAgent, hashPassphraseCommand, init, removeAgent } from "./server/configure.ts";
+import {
+  addAgent,
+  hashPassphraseCommand,
+  init,
+  issueToken,
+  removeAgent,
+  revokeToken,
+} from "./server/configure.ts";
 import { check, serve } from "./server/lifecycle.ts";
 
 const COMMANDS: readonly Command[] = [
@@ -23,6 +30,8 @@ const COMMANDS: readonly Command[] = [
   reload,
   check,
   init,
+  issueToken,
+  revokeToken,
   addAgent,
   removeAgent,
   hashPassphraseCommand,

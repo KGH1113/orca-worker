@@ -12,5 +12,4 @@ export const MAX_ARGV = 256;
 /** One credential normally, two during a rotation window. */
 export const MAX_CREDENTIALS = 2;
 
-export const MIN_TOKEN_LENGTH = 32;
 export const MIN_PASSPHRASE_LENGTH = 8;

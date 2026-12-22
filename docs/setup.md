@@ -26,7 +26,13 @@ orca-worker check                     # 설정 검증
 orca-worker serve
 ```
 
-`init`은 호출자용 토큰을 만들어 설정 파일에만 저장합니다. 화면에는 출력하지 않습니다.
+호출자에게 줄 토큰을 발급합니다. 이름은 대시보드와 감사 로그에 요청한 쪽으로 표시됩니다.
+
+```sh
+orca-worker issue-token <이름> | age -r <받는 쪽 공개키> -a > token.age
+```
+
+토큰은 이때 한 번만 나오고 터미널에는 출력되지 않습니다. 설정 파일에는 해시만 남으므로, 잃어버리면 새로 발급하세요.
 
 상시 실행하려면 `deploy/linux/orca-worker.service`를 systemd 사용자 서비스로 설치하세요.
 
@@ -37,7 +43,7 @@ orca-worker serve
 $EDITOR ~/.config/orca-worker/agent.json   # repos 채우기
 ./orca-worker agent-check                  # Orca에 등록된 저장소와 대조
 
-# agent 토큰을 server에 등록합니다. 토큰은 파이프로만 전달됩니다.
+# agent를 server에 등록합니다. 토큰은 이 기기에 남고 해시만 전달됩니다.
 ./orca-worker agent-entry | ssh <user>@<server> '~/.local/bin/orca-worker add-agent'
 
 ./deploy/macos/install-agent.sh            # LaunchAgent로 상시 실행
@@ -90,8 +96,10 @@ orca-worker deny <id>
 
 토큰 두 개를 동시에 쓸 수 있어 중단 없이 바꿀 수 있습니다.
 
-- **호출자**: `config.json`의 `tokens`에 새 토큰을 추가하고 `orca-worker reload`를 실행합니다. 호출자를 새 토큰으로 바꾼 뒤 옛 토큰을 지우고 다시 `reload`합니다.
+- **호출자**: `issue-token <새 이름>`으로 하나 더 발급합니다. 호출자를 새 토큰으로 바꾼 뒤 `revoke-token <옛 이름>`을 실행합니다.
 - **agent**: `init-agent --rotate --label <새 이름>`을 실행하고 `agent-entry`로 다시 등록합니다. agent를 다시 시작한 뒤 server에서 `remove-agent <옛 이름>`을 실행합니다.
+
+토큰이 새어 나갔다면 `revoke-token`부터 실행하세요. 돌고 있는 server에 바로 적용됩니다.
 
 ## 7. GitHub Actions로 배포 (선택)
 

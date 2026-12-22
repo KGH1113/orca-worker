@@ -67,11 +67,7 @@ export class ServerApp implements AdminHost {
     const changes = new Signal();
     const changed = changes.emit;
 
-    const redactor = new SecretRedactor(() => [
-      ...this.settings.current.tokens.map((credential) => credential.token),
-      ...this.settings.current.agents.map((credential) => credential.token),
-      ...this.access.secrets(),
-    ]);
+    const redactor = new SecretRedactor(() => this.access.secrets());
     const logger = new LineLogger(redactor, options.logSink);
     const settings = new SettingsStore(initial, loadServerConfig, logger);
     this.logger = logger;

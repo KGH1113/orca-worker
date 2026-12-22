@@ -2,11 +2,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { findCredential } from "../../src/application/server/credentials.ts";
 import { loadServerConfig } from "../../src/infrastructure/config/server-config.ts";
 import {
   agentDocument,
   BUN,
   cleanup,
+  credential,
   ENTRY,
   expectNoSecrets,
   layout,
@@ -57,10 +59,7 @@ function runCli(args: string[], stdin?: string) {
 describe("CLI processes", () => {
   test("serve + agent: runs, SIGHUP rotates tokens, SIGTERM drops pending approvals", async () => {
     const l = layout();
-    const tokens = [
-      { label: "primary", token: TOKEN },
-      { label: "next", token: TOKEN2 },
-    ];
+    const tokens = [credential("primary", TOKEN), credential("next", TOKEN2)];
     const config = writeConfig(path.join(l.dir, "config.json"), serverDocument(l, { tokens }));
     const server = Bun.spawn([BUN, ENTRY, "serve", "--config", config], {
       stdout: "pipe",
@@ -92,7 +91,7 @@ describe("CLI processes", () => {
       );
       expect((await run(TOKEN2, ["status"])).status).toBe(200);
 
-      writeConfig(config, serverDocument(l, { tokens: [{ label: "next", token: TOKEN2 }] }));
+      writeConfig(config, serverDocument(l, { tokens: [credential("next", TOKEN2)] }));
       server.kill("SIGHUP");
       await until(async () => (await run(TOKEN, ["status"])).status === 401, 5000, "reload");
       expect((await run(TOKEN2, ["status"])).status).toBe(200);
@@ -133,18 +132,38 @@ describe("CLI processes", () => {
     expect(loose.stderr).toContain("permissions are too open");
   });
 
-  test("config commands never print tokens", () => {
+  test("tokens leave issue-token once and are stored as hashes", () => {
     const l = layout();
     const config = path.join(l.dir, "cfg", "config.json");
-    const agentConfig = path.join(l.dir, "cfg", "agent.json");
-
     const init = runCli(["init", "--config", config]);
     expect(init.exitCode).toBe(0);
     expect(fs.statSync(config).mode & 0o777).toBe(0o600);
-    const callerToken = JSON.parse(fs.readFileSync(config, "utf8")).tokens[0].token;
-    expect(callerToken).toMatch(/^[0-9a-f]{64}$/);
-    expect(init.stdout + init.stderr).not.toContain(callerToken);
+    expect(loadServerConfig(config).tokens).toEqual([]);
     expect(runCli(["init", "--config", config]).exitCode).toBe(1);
+
+    const issue = (label: string) => runCli(["issue-token", label, "--config", config]);
+    const issued = issue("caller");
+    expect(issued.exitCode).toBe(0);
+    expect(issued.stdout).toMatch(/^owt_[0-9a-f]{64}$/);
+    expect(issued.stderr).not.toContain(issued.stdout);
+    expect(fs.readFileSync(config, "utf8")).not.toContain(issued.stdout);
+    expect(findCredential(issued.stdout, loadServerConfig(config).tokens)?.label).toBe("caller");
+
+    // Rotation: at most two at a time, and a label is never reused silently.
+    expect(issue("caller")).toMatchObject({ exitCode: 1, stdout: "" });
+    expect(issue("caller-2").exitCode).toBe(0);
+    expect(issue("caller-3")).toMatchObject({ exitCode: 1, stdout: "" });
+    expect(runCli(["revoke-token", "caller", "--config", config]).exitCode).toBe(0);
+    expect(runCli(["revoke-token", "caller", "--config", config]).exitCode).toBe(1);
+    expect(findCredential(issued.stdout, loadServerConfig(config).tokens)).toBeUndefined();
+    expect(loadServerConfig(config).tokens.map((token) => token.label)).toEqual(["caller-2"]);
+  });
+
+  test("an agent is registered, rotated and removed without its token leaving the machine", () => {
+    const l = layout();
+    const config = path.join(l.dir, "cfg", "config.json");
+    const agentConfig = path.join(l.dir, "cfg", "agent.json");
+    expect(runCli(["init", "--config", config]).exitCode).toBe(0);
 
     const server = "ws://127.0.0.1:47831/agent";
     const initAgent = runCli([
@@ -162,9 +181,10 @@ describe("CLI processes", () => {
 
     const entry = () =>
       runCli(["agent-entry", "--config", agentConfig, "--allow-from", "127.0.0.1"]).stdout;
+    expect(entry()).not.toContain(agentToken);
     const added = runCli(["add-agent", "--config", config], entry());
     expect(added.exitCode).toBe(0);
-    expect(added.stdout).not.toContain(agentToken);
+    expect(findCredential(agentToken, loadServerConfig(config).agents)?.label).toBe("agent-1");
     expect(loadServerConfig(config).agents.map((agent) => [agent.label, agent.allowFrom])).toEqual([
       ["agent-1", ["127.0.0.1"]],
     ]);

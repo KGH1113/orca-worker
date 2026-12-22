@@ -10,11 +10,12 @@ import {
 } from "../../domain/argv/repo-policy.ts";
 import { TIMEOUT_MAX_S } from "../../domain/limits.ts";
 import { checkAddress } from "../../domain/network-address.ts";
+import { TOKEN_PATTERN } from "../../domain/token.ts";
 import { readPrivateJson } from "../filesystem/private-json.ts";
 import { resolveRealPath } from "../filesystem/real-path.ts";
 import { expandHome, resolveUserPath } from "../filesystem/user-path.ts";
 import { DEFAULT_PORT } from "./defaults.ts";
-import { intInRange, labelSchema, parseConfig, statePathSchema, tokenSchema } from "./schemas.ts";
+import { intInRange, labelSchema, parseConfig, statePathSchema } from "./schemas.ts";
 
 const SERVER_URL_HINT = "must look like ws://<server Tailscale IP>:<port>/agent";
 
@@ -61,7 +62,7 @@ const agentConfigSchema = z
   .strictObject({
     server: serverUrlSchema,
     label: labelSchema,
-    token: tokenSchema,
+    token: z.string().regex(TOKEN_PATTERN, "must come from `orca-worker init-agent`"),
     orca_bin: orcaBinSchema.default("orca"),
     repos: z.array(repoSchema).default([]),
     timeout_max_s: intInRange(1, TIMEOUT_MAX_S).default(TIMEOUT_MAX_S),

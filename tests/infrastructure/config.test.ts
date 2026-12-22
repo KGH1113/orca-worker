@@ -12,11 +12,13 @@ import {
   AGENT_TOKEN,
   agentDocument,
   cleanup,
+  credential,
   expectNoSecrets,
   layout,
   serverDocument,
   TOKEN,
   TOKEN2,
+  UNKNOWN_TOKEN,
   writeConfig,
 } from "../support/harness.ts";
 
@@ -55,7 +57,7 @@ describe("addresses", () => {
 });
 
 describe("server config", () => {
-  test("refuses unsafe binds, reserved ports, weak or duplicate tokens and unknown keys", () => {
+  test("refuses unsafe binds, reserved ports, raw or duplicate tokens and unknown keys", () => {
     const l = layout();
     const invalid: Record<string, unknown>[] = [
       { bind: ["0.0.0.0"] },
@@ -64,26 +66,16 @@ describe("server config", () => {
       { bind: [] },
       { port: 6768 },
       { port: 80 },
-      { tokens: [{ label: "x", token: "short" }] },
-      {
-        tokens: [
-          { label: "a", token: TOKEN },
-          { label: "b", token: TOKEN },
-        ],
-      },
-      {
-        tokens: [
-          { label: "a", token: TOKEN },
-          { label: "b", token: TOKEN2 },
-          { label: "c", token: AGENT_TOKEN },
-        ],
-      },
+      { tokens: [{ label: "x", token: TOKEN }] },
+      { tokens: [{ label: "x", sha256: TOKEN }] },
+      { tokens: [credential("a", TOKEN), credential("b", TOKEN)] },
+      { tokens: [credential("a", TOKEN), credential("b", TOKEN2), credential("c", UNKNOWN_TOKEN)] },
       // An agent token equal to a caller token, and a label used twice.
-      { agents: [{ label: "agent-a", token: TOKEN, allow_from: ["127.0.0.1"] }] },
-      { agents: [{ label: "primary", token: AGENT_TOKEN, allow_from: ["127.0.0.1"] }] },
-      { agents: [{ label: "agent-a", token: AGENT_TOKEN, allow_from: ["0.0.0.0"] }] },
-      { agents: [{ label: "agent-a", token: AGENT_TOKEN, allow_from: [] }] },
-      { agents: [{ label: "agent-a", token: AGENT_TOKEN }] },
+      { agents: [{ ...credential("agent-a", TOKEN), allow_from: ["127.0.0.1"] }] },
+      { agents: [{ ...credential("primary", AGENT_TOKEN), allow_from: ["127.0.0.1"] }] },
+      { agents: [{ ...credential("agent-a", AGENT_TOKEN), allow_from: ["0.0.0.0"] }] },
+      { agents: [{ ...credential("agent-a", AGENT_TOKEN), allow_from: [] }] },
+      { agents: [credential("agent-a", AGENT_TOKEN)] },
       { dashboard: { passphrase_hash: "pbkdf2_sha256$1000$x$y" } },
       { surprise: true },
     ];
@@ -102,10 +94,11 @@ describe("server config", () => {
 
   test("applies defaults", () => {
     const l = layout();
-    const config = parseServerConfig({ tokens: [{ label: "primary", token: TOKEN }] });
+    const config = parseServerConfig({});
     expect(config).toMatchObject({
       bind: ["127.0.0.1"],
       port: 47831,
+      tokens: [],
       agents: [],
       dashboard: { passphraseHash: "", sessionTtlS: 3600 },
       timeout: { defaultS: 120, maxS: 600 },
@@ -125,7 +118,7 @@ describe("server config", () => {
     fs.chmodSync(file, 0o644);
     expect(() => loadServerConfig(file)).toThrow(/permissions are too open/);
     fs.chmodSync(file, 0o600);
-    fs.writeFileSync(file, `{"tokens": [{"label": "x", "token": "${TOKEN}"`);
+    fs.writeFileSync(file, `{"tokens": [{"label": "x", "sha256": "${TOKEN}"`);
     expect(() => loadServerConfig(file)).toThrow(/invalid JSON/);
     try {
       loadServerConfig(file);

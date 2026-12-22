@@ -13,11 +13,6 @@ export function secretsEqual(a: string, b: string): boolean {
   return timingSafeEqual(sha256(a), sha256(b));
 }
 
-/** 256-bit random token as hex. */
-export function randomToken(): string {
-  return randomHex(32);
-}
-
 export function randomHex(bytes: number): string {
   return randomBytes(bytes).toString("hex");
 }

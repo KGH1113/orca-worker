@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createCredential } from "../../application/server/credentials.ts";
+import type { Credential } from "../../application/server/credentials.ts";
 import type { ServerSettings } from "../../application/server/settings.ts";
 import { MAX_CREDENTIALS, TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S } from "../../domain/limits.ts";
 import { readPrivateJson } from "../filesystem/private-json.ts";
@@ -13,14 +13,14 @@ import {
   parseConfig,
   requireUniqueCredentials,
   statePathSchema,
-  tokenSchema,
+  tokenDigestSchema,
 } from "./schemas.ts";
 
-const credentialSchema = z.strictObject({ label: labelSchema, token: tokenSchema });
+const credentialSchema = z.strictObject({ label: labelSchema, sha256: tokenDigestSchema });
 
 export const agentEntrySchema = z.strictObject({
   label: labelSchema,
-  token: tokenSchema,
+  sha256: tokenDigestSchema,
   allow_from: z.array(addressSchema).min(1).max(8),
 });
 export type AgentEntry = z.input<typeof agentEntrySchema>;
@@ -35,7 +35,7 @@ const serverConfigSchema = z
   .strictObject({
     bind: z.array(addressSchema).min(1).default(["127.0.0.1"]),
     port: portSchema.default(DEFAULT_PORT),
-    tokens: z.array(credentialSchema).min(1).max(MAX_CREDENTIALS),
+    tokens: z.array(credentialSchema).max(MAX_CREDENTIALS).default([]),
     agents: z.array(agentEntrySchema).max(MAX_CREDENTIALS).default([]),
     dashboard: z
       .strictObject({
@@ -70,9 +70,9 @@ const serverConfigSchema = z
   .transform((raw) => ({
     bind: [...new Set(raw.bind)],
     port: raw.port,
-    tokens: raw.tokens.map((entry) => createCredential(entry.label, entry.token)),
+    tokens: raw.tokens.map(toCredential),
     agents: raw.agents.map((entry) => ({
-      ...createCredential(entry.label, entry.token),
+      ...toCredential(entry),
       allowFrom: [...new Set(entry.allow_from)],
     })),
     dashboard: {
@@ -87,6 +87,10 @@ const serverConfigSchema = z
     },
     verifyTailscale: raw.verify_tailscale,
   }));
+
+function toCredential({ label, sha256 }: z.output<typeof credentialSchema>): Credential {
+  return { label, digest: Buffer.from(sha256, "hex") };
+}
 
 export function parseServerConfig(raw: unknown, path = "(inline)"): ServerSettings {
   return { path, ...parseConfig(serverConfigSchema, raw) };

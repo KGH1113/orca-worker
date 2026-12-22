@@ -13,15 +13,17 @@ import { parseAgentConfig } from "../../src/infrastructure/config/agent-config.t
 import { loadServerConfig } from "../../src/infrastructure/config/server-config.ts";
 import { PROTOCOL_VERSION } from "../../src/interfaces/agent-link/protocol.ts";
 import type { ProtocolTimings } from "../../src/interfaces/agent-link/timings.ts";
+import { sha256Hex } from "../../src/shared/crypto.ts";
 
 export const ROOT = path.resolve(import.meta.dir, "..", "..");
 export const ENTRY = path.join(ROOT, "src", "main.ts");
 export const BUN = process.execPath;
 const FAKE_ORCA = path.join(ROOT, "tests", "support", "fake-orca.ts");
 
-export const TOKEN = `${"a".repeat(20)}primary-token-0123456789abcdef`;
-export const TOKEN2 = `${"b".repeat(20)}next-token-0123456789abcdef012`;
-export const AGENT_TOKEN = `${"c".repeat(20)}agent-token-0123456789abcdef01`;
+export const TOKEN = `owt_${"a".repeat(64)}`;
+export const TOKEN2 = `owt_${"b".repeat(64)}`;
+export const AGENT_TOKEN = `owt_${"c".repeat(64)}`;
+export const UNKNOWN_TOKEN = `owt_${"d".repeat(64)}`;
 export const PASSPHRASE = "correct horse battery staple";
 export const PASS_HASH = await Bun.password.hash(PASSPHRASE, {
   algorithm: "argon2id",
@@ -114,12 +116,17 @@ export function placeTerminals(l: Layout, terminals: Record<string, string>): vo
   fs.writeFileSync(path.join(l.state, "terminals.json"), JSON.stringify(terminals));
 }
 
+/** A token as the server config lists it. */
+export function credential(label: string, token: string) {
+  return { label, sha256: sha256Hex(token) };
+}
+
 export function serverDocument(l: Layout, overrides: Record<string, unknown> = {}) {
   return {
     bind: ["127.0.0.1"],
     port: 0,
-    tokens: [{ label: "primary", token: TOKEN }],
-    agents: [{ label: "agent-a", token: AGENT_TOKEN, allow_from: ["127.0.0.1"] }],
+    tokens: [credential("primary", TOKEN)],
+    agents: [{ ...credential("agent-a", AGENT_TOKEN), allow_from: ["127.0.0.1"] }],
     dashboard: { passphrase_hash: PASS_HASH, session_ttl_s: 3600 },
     audit_path: path.join(l.dir, "audit.jsonl"),
     admin_socket: path.join(l.dir, "admin.sock"),

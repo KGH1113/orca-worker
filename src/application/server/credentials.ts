@@ -1,10 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { sha256 } from "../../shared/crypto.ts";
 
-/** A named bearer token. `digest` lets every comparison run in constant time. */
+/** A named bearer token. The server only knows its SHA-256, never the token itself. */
 export interface Credential {
   readonly label: string;
-  readonly token: string;
   readonly digest: Buffer;
 }
 
@@ -13,11 +12,7 @@ export interface AgentCredential extends Credential {
   readonly allowFrom: readonly string[];
 }
 
-export function createCredential(label: string, token: string): Credential {
-  return { label, token, digest: sha256(token) };
-}
-
-/** The credential matching `presented`. Every entry is compared; there is no early exit. */
+/** The credential matching `presented`, in constant time: every entry is compared. */
 export function findCredential<T extends Credential>(
   presented: string,
   credentials: readonly T[],

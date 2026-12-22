@@ -39,6 +39,9 @@ export const serve: Command = {
       `tokens=${labels(config.tokens)} agents=${labels(config.agents)} commands=${COMMANDS_HASH} ` +
         `dashboard=${config.dashboard.passphraseHash ? "on" : "off"}`,
     );
+    if (config.tokens.length === 0) {
+      logger.warn("no caller tokens; /run answers 401 until `issue-token` creates one");
+    }
     if (config.agents.length === 0) {
       logger.warn("no agents configured; /run answers 503 until one connects");
     }
@@ -66,7 +69,9 @@ export const check: Command = {
     }
     console.log(`config         ${config.path}`);
     console.log(`bind           ${config.bind.join(", ")} port ${config.port}`);
-    console.log(`tokens         ${labels(config.tokens)}`);
+    console.log(
+      `tokens         ${config.tokens.length > 0 ? labels(config.tokens) : "none (add one with `issue-token`)"}`,
+    );
     console.log(
       `agents         ${config.agents.length > 0 ? "" : "none (add one with `agent-entry | add-agent`)"}`,
     );

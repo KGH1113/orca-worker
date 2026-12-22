@@ -2,9 +2,7 @@
 import * as path from "node:path";
 import { z } from "zod";
 import { ConfigError } from "../../domain/errors.ts";
-import { MIN_TOKEN_LENGTH } from "../../domain/limits.ts";
 import { checkAddress } from "../../domain/network-address.ts";
-import { secretsEqual } from "../../shared/crypto.ts";
 import { resolveUserPath } from "../filesystem/user-path.ts";
 import { DEFAULT_STATE_DIR } from "./defaults.ts";
 
@@ -22,10 +20,10 @@ export const labelSchema = z
   .string()
   .regex(/^[A-Za-z0-9_.-]{1,32}$/, "must be 1-32 characters of A-Z a-z 0-9 _ . -");
 
-export const tokenSchema = z
+/** A token as the server stores it: the SHA-256 in hex. */
+export const tokenDigestSchema = z
   .string()
-  .min(MIN_TOKEN_LENGTH, `must be at least ${MIN_TOKEN_LENGTH} characters (openssl rand -hex 32)`)
-  .regex(/^[A-Za-z0-9._~+/=-]+$/, "must not contain spaces or punctuation other than ._~+/=-");
+  .regex(/^[0-9a-f]{64}$/, "must be the SHA-256 of a token in hex");
 
 export function intInRange(min: number, max: number) {
   return z.number().int().min(min).max(max);
@@ -48,7 +46,7 @@ export function statePathSchema(fileName: string) {
     .transform((value) => resolveUserPath(value ?? path.join(DEFAULT_STATE_DIR, fileName)));
 }
 
-type CredentialLike = { readonly label: string; readonly token: string };
+type CredentialLike = { readonly label: string; readonly sha256: string };
 
 /** Labels and tokens must be unique across every credential list of a config. */
 export function requireUniqueCredentials(
@@ -61,8 +59,8 @@ export function requireUniqueCredentials(
       if (seen.some((other) => other.label === entry.label)) {
         ctx.addIssue({ code: "custom", path: [key, index, "label"], message: "duplicate label" });
       }
-      if (seen.some((other) => secretsEqual(other.token, entry.token))) {
-        ctx.addIssue({ code: "custom", path: [key, index, "token"], message: "duplicate token" });
+      if (seen.some((other) => other.sha256 === entry.sha256)) {
+        ctx.addIssue({ code: "custom", path: [key, index, "sha256"], message: "duplicate token" });
       }
       seen.push(entry);
     });
