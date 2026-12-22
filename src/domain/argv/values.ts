@@ -6,7 +6,7 @@ import { checkRepoSelector, checkWorktreeSelector } from "./selectors.ts";
 
 type ValueCheck = (flag: string, value: string, policy?: RepoPolicy) => void;
 
-const NUMBER = /^\d{1,6}(\.\d{1,3})?$/;
+const NUMBER = /^\d{1,9}(\.\d{1,3})?$/;
 const IDENT = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$/;
 /** git refuses these characters in ref names; control characters are checked separately. */
 const REF = /^[^\s~^:?*[\\]{1,200}$/u;

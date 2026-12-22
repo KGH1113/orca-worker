@@ -71,6 +71,21 @@ export const COMMANDS = {
     },
     required: [["--worktree"]],
   },
+  "terminal list": {
+    flags: { "--worktree": "worktree", "--limit": "number", "--json": "bool" },
+    // Without --worktree orca lists every terminal on the machine.
+    required: [["--worktree"]],
+  },
+  "terminal read": {
+    flags: {
+      "--terminal": "terminal",
+      "--cursor": "number",
+      "--limit": "number",
+      "--screen": "bool",
+      "--json": "bool",
+    },
+    required: [["--terminal"]],
+  },
   "terminal send": {
     flags: {
       "--terminal": "terminal",

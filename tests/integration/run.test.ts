@@ -154,13 +154,16 @@ describe("POST /run", () => {
     for (const [handle, detail] of Object.entries(refusals)) {
       const refused = { ok: false, error: "argument not allowed", detail };
       expect(await send(handle)).toMatchObject({ status: 403, json: refused });
-      const closed = await h.run(["terminal", "close", "--terminal", handle]);
-      expect(closed).toMatchObject({ status: 403, json: refused });
+      for (const verb of ["read", "close"]) {
+        const response = await h.run(["terminal", verb, "--terminal", handle]);
+        expect(response).toMatchObject({ status: 403, json: refused });
+      }
     }
     expect(ran()).toHaveLength(0);
 
     expect((await send("inside")).status).toBe(200);
-    expect(ran()).toHaveLength(1);
+    expect((await h.run(["terminal", "read", "--terminal", "inside", "--json"])).status).toBe(200);
+    expect(ran()).toHaveLength(2);
   });
 
   test("when Orca cannot place a terminal, nothing is sent to it", async () => {

@@ -85,6 +85,11 @@ describe("validateArgv with a repo policy", () => {
         "terminal send",
       ],
       [["terminal", "close", "--worktree", worktree], "terminal close"],
+      [["terminal", "list", "--worktree", worktree, "--limit", "20", "--json"], "terminal list"],
+      [
+        ["terminal", "read", "--terminal", "term_abc", "--cursor", "1234567", "--screen"],
+        "terminal read",
+      ],
       [["status"], "status"],
       [["status", "--json"], "status"],
       [["orchestration", "status"], "orchestration status"],
@@ -106,7 +111,7 @@ describe("validateArgv with a repo policy", () => {
       ["worktree", "delete"],
       ["worktree"],
       ["status", "extra"],
-      ["terminal", "read"],
+      ["terminal", "create"],
       ["--force"],
       ["toString"],
       ["__proto__"],
@@ -141,6 +146,9 @@ describe("validateArgv with a repo policy", () => {
       [["terminal", "send", "--terminal", "t", "--text", "--enter"], "starts with --"],
       [["worktree", "show"], "requires --worktree"],
       [["terminal", "send", "--text", "x"], "requires --terminal"],
+      // orca would fall back to the active terminal, or to all of them.
+      [["terminal", "read", "--screen"], "requires --terminal"],
+      [["terminal", "list", "--json"], "requires --worktree"],
       [["worktree", "create", "--repo", "id:repo-1"], "requires --name"],
       [["terminal", "close", "--all"], "requires --terminal or --worktree"],
       [
@@ -199,7 +207,7 @@ describe("validateArgv with a repo policy", () => {
       "--surface",
       "web",
     ]);
-    for (const limit of ["1e5", "-1", "abc", "1234567"])
+    for (const limit of ["1e5", "-1", "abc", "1234567890"])
       refuseArgument(["worktree", "list", "--limit", limit]);
     for (const ref of ["../x", "-x", "a..b", "a b", "a:b", "/abs", "a\u0001b"]) {
       refuseArgument(["worktree", "create", "--repo", "id:repo-1", "--name", "x", "--branch", ref]);

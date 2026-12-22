@@ -179,6 +179,10 @@ function describeCommand(argv: readonly string[]): Text {
       };
     case "worktree rm":
       return { action: "remove", subject: name };
+    case "terminal list":
+      return { action: "lookup", subject: name, note: "터미널 목록" };
+    case "terminal read":
+      return { action: "lookup", note: "터미널 화면" };
     case "terminal send": {
       const text = flagValue(argv, "--text");
       if (!text && argv.includes("--interrupt")) {
