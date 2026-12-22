@@ -20,8 +20,21 @@ KEEP_RELEASES=3
 [[ "$(uname -s)" == Darwin ]] || { echo "This script is for macOS." >&2; exit 1; }
 [[ "$LABEL" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "Not a valid LaunchAgent label: $LABEL" >&2; exit 64; }
 
-if [[ "${1:-}" == "--uninstall" ]]; then
+loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+
+# bootout returns while the old agent is still finishing its jobs, and bootstrap fails until then.
+stop_agent() {
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  for _ in $(seq 1 60); do
+    loaded || return 0
+    sleep 0.5
+  done
+  echo "The running agent did not stop." >&2
+  return 1
+}
+
+if [[ "${1:-}" == "--uninstall" ]]; then
+  stop_agent
   rm -f "$PLIST"
   echo "Removed $LABEL ($CONFIG and $APP_ROOT are kept)"
   exit 0
@@ -84,7 +97,7 @@ chmod 0644 "$PLIST.tmp"
 plutil -lint "$PLIST.tmp" >/dev/null
 mv -f "$PLIST.tmp" "$PLIST"
 
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+stop_agent
 launchctl bootstrap "$DOMAIN" "$PLIST"
 launchctl kickstart -k "$DOMAIN/$LABEL" >/dev/null
 
