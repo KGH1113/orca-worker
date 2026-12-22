@@ -1,6 +1,7 @@
 import * as os from "node:os";
 import { z } from "zod";
-import type { OrcaExecutor, OrcaOutcome, TerminalLookup } from "../../application/ports/orca.ts";
+import type { Location, OrcaExecutor, OrcaOutcome } from "../../application/ports/orca.ts";
+import type { Target } from "../../domain/argv/validate-argv.ts";
 import type { RunReport } from "../../domain/job.ts";
 import { errorKind } from "../../shared/failure.ts";
 import { isRecord } from "../../shared/json.ts";
@@ -13,10 +14,36 @@ const STDERR_LIMIT_BYTES = 1024 * 1024;
 const PIPE_DRAIN_MS = 5000;
 const LOOKUP_TIMEOUT_S = 10;
 
-/** The part of `orca terminal show --json` that says where a terminal is. */
-const terminalSchema = z.object({
-  result: z.object({ terminal: z.object({ handle: z.string(), worktreeId: z.string() }) }),
-});
+/** How to ask orca where something is, and the part of its answer that says so. */
+const LOOKUPS = {
+  terminal: {
+    argv: (handle: string) => ["terminal", "show", "--terminal", handle, "--json"],
+    answer: z
+      .object({
+        result: z.object({ terminal: z.object({ handle: z.string(), worktreeId: z.string() }) }),
+      })
+      .transform(({ result: { terminal } }) => ({
+        id: terminal.handle,
+        worktrees: [terminal.worktreeId],
+      })),
+  },
+  agent: {
+    argv: (id: string) => ["agent", "show", "--id", id, "--json"],
+    answer: z
+      .object({
+        result: z.object({
+          orcaSessionId: z.string(),
+          places: z.array(z.object({ worktreeId: z.string() })),
+        }),
+      })
+      .transform(({ result: { orcaSessionId, places } }) => ({
+        id: orcaSessionId,
+        worktrees: places.map((place) => place.worktreeId),
+      })),
+  },
+} as const;
+/** People copy agent ids with this prefix; orca's JSON leaves it out. */
+const AGENT_ID_PREFIX = /^orca_session_id:/;
 
 /** orca error codes that mean the runtime is unreachable or not signed in. */
 const UNAVAILABLE_CODES = new Set([
@@ -115,19 +142,18 @@ export class OrcaProcess implements OrcaExecutor {
     return { kind: "ran", body };
   }
 
-  async findTerminal(handle: string): Promise<TerminalLookup> {
-    const argv = ["terminal", "show", "--terminal", handle, "--json"];
-    const outcome = await this.run(argv, LOOKUP_TIMEOUT_S);
+  async locate({ kind, id }: Target): Promise<Location> {
+    const lookup = LOOKUPS[kind];
+    const outcome = await this.run(lookup.argv(id), LOOKUP_TIMEOUT_S);
     if (outcome.kind === "unavailable" || outcome.kind === "timeout") {
       return { kind: "unavailable", body: { ...outcome.body, error: "orca unavailable" } };
     }
     if (outcome.kind !== "ran" || !outcome.body.ok) return { kind: "unknown" };
-    const answer = terminalSchema.safeParse(parseJson(outcome.body.stdout));
-    if (!answer.success) return { kind: "unknown" };
-    const { terminal } = answer.data.result;
-    // An alias could point to another terminal by the time the command runs.
-    if (terminal.handle !== handle) return { kind: "unknown" };
-    return { kind: "found", worktree: terminal.worktreeId };
+    const answer = lookup.answer.safeParse(parseJson(outcome.body.stdout));
+    if (!answer.success || answer.data.worktrees.length === 0) return { kind: "unknown" };
+    // An alias could stand for something else by the time the command runs.
+    if (answer.data.id !== id.replace(AGENT_ID_PREFIX, "")) return { kind: "unknown" };
+    return { kind: "found", worktrees: answer.data.worktrees };
   }
 
   /** Repos registered in Orca as id → real path, or null when orca cannot be asked. */

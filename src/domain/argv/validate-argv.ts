@@ -13,11 +13,18 @@ for (const key of Object.keys(COMMANDS)) {
   else VERBS.set(verb, (VERBS.get(verb) ?? new Set<string>()).add(subcommand));
 }
 
+/** Something inside a worktree whose name does not say which one. */
+export interface Target {
+  readonly kind: "terminal" | "agent";
+  readonly flag: string;
+  readonly id: string;
+}
+
 /** What a valid argv asks for. */
 export interface ValidCommand {
   readonly key: CommandKey;
-  /** The handle of the terminal it acts on, if any. */
-  readonly terminal: string | undefined;
+  /** The terminal or agent it acts on, if any. */
+  readonly target: Target | undefined;
 }
 
 /**
@@ -39,7 +46,7 @@ export function validateArgv(argv: readonly string[], policy?: RepoPolicy): Vali
 
   const spec: CommandSpec = COMMANDS[key];
   const seen = new Set<string>();
-  let terminal: string | undefined;
+  let target: Target | undefined;
   for (let i = 0; i < flags.length; ) {
     const token = flags[i] as string;
     if (!token.startsWith("--")) {
@@ -60,7 +67,7 @@ export function validateArgv(argv: readonly string[], policy?: RepoPolicy): Vali
     }
     const value = inline ?? separateValue(name, flags[i + 1]);
     checkValue(name, kind, value, policy);
-    if (kind === "terminal") terminal = value;
+    if (kind === "terminal" || kind === "agent") target = { kind, flag: name, id: value };
     if (inline !== undefined && isRejectedFlag(inline))
       throw notAllowed(clip(splitFlag(inline)[0]));
     i += inline === undefined ? 2 : 1;
@@ -71,7 +78,7 @@ export function validateArgv(argv: readonly string[], policy?: RepoPolicy): Vali
       throw notAllowed(`${key} requires ${group.join(" or ")}`);
     }
   }
-  return { key, terminal };
+  return { key, target };
 }
 
 function separateValue(name: string, next: string | undefined): string {

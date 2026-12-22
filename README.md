@@ -4,7 +4,7 @@
 
 **원격 AI 에이전트에게 Orca를 안전하게 맡기는 브리지**
 
-다른 기기에서 도는 AI가 내 컴퓨터의 [Orca](https://github.com/stablyai/orca)로 워크트리를 만들고 터미널에 지시를 보냅니다.<br>
+다른 기기에서 도는 AI가 내 컴퓨터의 [Orca](https://github.com/stablyai/orca)로 워크트리를 만들고 코딩 에이전트에게 지시를 보냅니다.<br>
 허용한 명령만 실행되고, 삭제는 사람이 승인해야 실행됩니다.
 
 [![CI](https://github.com/KGH1113/orca-worker/actions/workflows/ci.yml/badge.svg)](https://github.com/KGH1113/orca-worker/actions/workflows/ci.yml)

@@ -90,6 +90,13 @@ describe("validateArgv with a repo policy", () => {
         ["terminal", "read", "--terminal", "term_abc", "--cursor", "1234567", "--screen"],
         "terminal read",
       ],
+      [
+        ["agent", "launch", "--worktree", worktree, "--agent", "claude", "--surface", "chat"],
+        "agent launch",
+      ],
+      [["agent", "list", "--worktree", worktree, "--state", "working", "--json"], "agent list"],
+      [["agent", "read", "--id", "5775445a-4888", "--limit", "20", "--json"], "agent read"],
+      [["agent", "send", "--id", "5775445a-4888", "--text", "go on", "--now"], "agent send"],
       [["status"], "status"],
       [["status", "--json"], "status"],
       [["orchestration", "status"], "orchestration status"],
@@ -98,11 +105,14 @@ describe("validateArgv with a repo policy", () => {
     for (const [argv, key] of cases) expect(accept(argv).key).toBe(key);
   });
 
-  test("reports the terminal a command acts on, however it is written", () => {
+  test("reports the terminal or agent a command acts on, however it is written", () => {
+    const terminal = { kind: "terminal", flag: "--terminal", id: "term_a" } as const;
     const text = "--text=--terminal=other";
-    expect(accept(["terminal", "send", "--terminal", "term_a", text]).terminal).toBe("term_a");
-    expect(accept(["terminal", "send", text, "--terminal=term_a"]).terminal).toBe("term_a");
-    expect(accept(["terminal", "close", "--worktree", worktree]).terminal).toBeUndefined();
+    expect(accept(["terminal", "send", "--terminal", "term_a", text]).target).toEqual(terminal);
+    expect(accept(["terminal", "send", text, "--terminal=term_a"]).target).toEqual(terminal);
+    const agent = { kind: "agent", flag: "--id", id: "orca_session_id:1-a" } as const;
+    expect(accept(["agent", "send", "--id", agent.id, "--text=--id=other"]).target).toEqual(agent);
+    expect(accept(["terminal", "close", "--worktree", worktree]).target).toBeUndefined();
   });
 
   test("refuses unknown verbs and subcommands", () => {
@@ -112,6 +122,8 @@ describe("validateArgv with a repo policy", () => {
       ["worktree"],
       ["status", "extra"],
       ["terminal", "create"],
+      ["agent", "hooks"],
+      ["agent", "installed"],
       ["--force"],
       ["toString"],
       ["__proto__"],
@@ -149,6 +161,12 @@ describe("validateArgv with a repo policy", () => {
       // orca would fall back to the active terminal, or to all of them.
       [["terminal", "read", "--screen"], "requires --terminal"],
       [["terminal", "list", "--json"], "requires --worktree"],
+      [["agent", "list", "--json"], "requires --worktree"],
+      [["agent", "launch", "--agent", "claude"], "requires --worktree"],
+      [["agent", "launch", "--worktree", worktree, "--agent", "claude", "--focus"], "--focus"],
+      [["agent", "read", "5775445a-4888"], "positional"],
+      [["agent", "send", "--id", "5775445a-4888", "go on"], "positional"],
+      [["agent", "send", "--id", "5775445a-4888"], "requires --text"],
       [["worktree", "create", "--repo", "id:repo-1"], "requires --name"],
       [["terminal", "close", "--all"], "requires --terminal or --worktree"],
       [

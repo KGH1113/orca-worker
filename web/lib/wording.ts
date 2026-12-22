@@ -90,6 +90,7 @@ const PATTERNS: readonly (readonly [RegExp, (match: RegExpMatchArray) => string]
   [/path cannot be resolved$/, () => "없는 경로"],
   [/repo id not in allowlist$/, () => "허용하지 않은 저장소"],
   [/no such terminal$/, () => "없는 터미널"],
+  [/no such agent$/, () => "없는 에이전트"],
   [/^verb: (.+)$/, ([, verb]) => `허용하지 않는 명령 ${verb}`],
   [/^(\w+): allowed subcommands are /, ([, verb]) => `허용하지 않는 명령 ${verb}`],
   [/^(?:duplicate flag: )?(--[\w-]+)/, ([, flag]) => `잘못 쓴 플래그 ${flag}`],

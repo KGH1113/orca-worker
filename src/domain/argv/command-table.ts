@@ -11,7 +11,8 @@ export type NamedKind =
   | "ref"
   | "repo"
   | "worktree"
-  | "terminal";
+  | "terminal"
+  | "agent";
 export type ArgKind = NamedKind | readonly string[];
 
 export interface CommandSpec {
@@ -107,6 +108,35 @@ export const COMMANDS = {
       "--json": "bool",
     },
     required: [["--terminal", "--worktree"]],
+  },
+  "agent launch": {
+    flags: {
+      "--worktree": "worktree",
+      "--agent": "ident",
+      "--prompt": "text",
+      "--model": "text",
+      "--effort": "text",
+      "--surface": ["chat", "terminal"],
+      "--json": "bool",
+    },
+    required: [["--worktree"], ["--agent"]],
+  },
+  "agent list": {
+    flags: {
+      "--worktree": "worktree",
+      "--state": ["working", "blocked", "waiting", "done"],
+      "--json": "bool",
+    },
+    // Without --worktree orca lists every agent on the machine.
+    required: [["--worktree"]],
+  },
+  "agent read": {
+    flags: { "--id": "agent", "--limit": "number", "--json": "bool" },
+    required: [["--id"]],
+  },
+  "agent send": {
+    flags: { "--id": "agent", "--text": "text", "--now": "bool", "--json": "bool" },
+    required: [["--id"], ["--text"]],
   },
   status: { flags: { "--json": "bool" } },
   "orchestration status": { flags: { "--json": "bool" } },

@@ -2,7 +2,7 @@ import type { Approval } from "../../domain/approval.ts";
 import { type CommandKey, isGated } from "../../domain/argv/command-table.ts";
 import { notAllowed } from "../../domain/argv/flags.ts";
 import { checkWorktreeSelector } from "../../domain/argv/selectors.ts";
-import { validateArgv } from "../../domain/argv/validate-argv.ts";
+import { type Target, validateArgv } from "../../domain/argv/validate-argv.ts";
 import { ErrorCode, RejectedError } from "../../domain/errors.ts";
 import type { Job, JobResult } from "../../domain/job.ts";
 import type { AuditTrail } from "../ports/audit.ts";
@@ -23,9 +23,9 @@ interface JobHandlerDeps {
 
 /**
  * Decides on and runs jobs from the server without trusting it: the argv is validated again
- * against the local repo policy (real paths, and the repo a terminal belongs to), gated commands
- * need a human approval that is used only once, and jobs that arrive after `acceptBy` are never
- * started.
+ * against the local repo policy (real paths, and the repo a terminal or agent belongs to), gated
+ * commands need a human approval that is used only once, and jobs that arrive after `acceptBy` are
+ * never started.
  */
 export class JobHandler {
   private running = 0;
@@ -48,13 +48,13 @@ export class JobHandler {
     }
     const settings = this.deps.settings();
     try {
-      const { key, terminal } = validateArgv(job.argv, settings.policy);
+      const { key, target } = validateArgv(job.argv, settings.policy);
       if (job.mode === "check") return { kind: "checked" };
       const approval = isGated(key) ? this.requireApproval(job, key) : undefined;
       if (this.running >= settings.maxConcurrent) return { kind: "busy" };
       if (!begin()) return null;
       if (approval) this.approvals.use(approval);
-      return await this.run(job, terminal, settings);
+      return await this.run(job, target, settings);
     } catch (error) {
       if (!(error instanceof RejectedError)) throw error;
       const { code, detail } = error;
@@ -63,10 +63,10 @@ export class JobHandler {
     }
   }
 
-  private async run(job: Job, terminal: string | undefined, limits: JobLimits): Promise<JobResult> {
+  private async run(job: Job, target: Target | undefined, limits: JobLimits): Promise<JobResult> {
     this.running += 1;
     try {
-      const outcome = await this.execute(job, terminal, limits);
+      const outcome = await this.execute(job, target, limits);
       if (outcome.kind === "bad_request") return outcome;
       const { exit, ms, stdout, error } = outcome.body;
       this.deps.audit.record("run", {
@@ -86,18 +86,22 @@ export class JobHandler {
     }
   }
 
-  /** Spawns orca. A terminal is first looked up there and has to be in an allowed repo. */
+  /** Spawns orca. A terminal or agent is first looked up there and has to be in an allowed repo. */
   private async execute(
     job: Job,
-    terminal: string | undefined,
+    target: Target | undefined,
     { policy, timeoutMaxS }: JobLimits,
   ): Promise<OrcaOutcome> {
     const orca = this.deps.orca();
-    if (terminal !== undefined) {
-      const lookup = await orca.findTerminal(terminal);
-      if (lookup.kind === "unavailable") return lookup;
-      if (lookup.kind === "unknown") throw notAllowed("--terminal: no such terminal");
-      checkWorktreeSelector("--terminal", `id:${lookup.worktree}`, policy);
+    if (target) {
+      const location = await orca.locate(target);
+      if (location.kind === "unavailable") return location;
+      if (location.kind === "unknown") {
+        throw notAllowed(`${target.flag}: no such ${target.kind}`);
+      }
+      for (const worktree of location.worktrees) {
+        checkWorktreeSelector(target.flag, `id:${worktree}`, policy);
+      }
     }
     return orca.run(job.argv, Math.min(job.timeoutS, timeoutMaxS));
   }

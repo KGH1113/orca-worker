@@ -190,6 +190,14 @@ function describeCommand(argv: readonly string[]): Text {
       }
       return { action: "input", note: text || "Enter" };
     }
+    case "agent launch":
+      return { action: "run", subject: name, note: flagValue(argv, "--prompt") ?? "" };
+    case "agent list":
+      return { action: "lookup", subject: name, note: "에이전트 목록" };
+    case "agent read":
+      return { action: "lookup", note: "에이전트 대화" };
+    case "agent send":
+      return { action: "input", note: flagValue(argv, "--text") ?? "" };
     case "terminal close":
       return { action: "close", subject: name || (flagValue(argv, "--terminal") ?? "") };
     case "worktree show":

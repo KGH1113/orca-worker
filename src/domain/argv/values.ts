@@ -20,8 +20,9 @@ const CHECKS: Readonly<Record<Exclude<NamedKind, "bool">, ValueCheck>> = {
   ref: matching(isRef),
   repo: checkRepoSelector,
   worktree: checkWorktreeSelector,
-  // Shape only: which repo a terminal belongs to is known to Orca, so the agent asks it.
+  // Shape only: which repo these belong to is known to Orca, so the agent asks it.
   terminal: matching((value) => IDENT.test(value)),
+  agent: matching((value) => IDENT.test(value)),
 };
 
 export function checkValue(

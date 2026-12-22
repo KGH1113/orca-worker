@@ -1,8 +1,8 @@
 /**
  * Stand-in for `orca`. Each call appends its argv, cwd and visible ORCA_* variable names to
  * $FAKE_ORCA_DIR/calls.jsonl and prints the argv as JSON. $FAKE_ORCA_DIR/behavior.json can change
- * stdout, stderr, the exit code and add a delay or a grandchild process. `terminal show` answers
- * from $FAKE_ORCA_DIR/terminals.json, which maps handles to `<repo id>::<path>`.
+ * stdout, stderr, the exit code and add a delay or a grandchild process. `terminal show` and
+ * `agent show` answer from $FAKE_ORCA_DIR/places.json: id → worktrees as `<repo id>::<path>`.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -18,7 +18,7 @@ interface Behavior {
 const state = process.env.FAKE_ORCA_DIR ?? "";
 const argv = process.argv.slice(2);
 const behavior = readState<Behavior>("behavior.json");
-const isLookup = argv[0] === "terminal" && argv[1] === "show";
+const isLookup = (argv[0] === "terminal" || argv[0] === "agent") && argv[1] === "show";
 
 const record: Record<string, unknown> = {
   argv,
@@ -37,13 +37,15 @@ if (behavior.spawn_child) {
 fs.appendFileSync(path.join(state, "calls.jsonl"), `${JSON.stringify(record)}\n`);
 
 if (isLookup && behavior.stdout === undefined) {
-  const handle = argv[argv.indexOf("--terminal") + 1] ?? "";
-  const worktreeId = readState<Record<string, string>>("terminals.json")[handle];
-  const answer = worktreeId
-    ? { ok: true, result: { terminal: { handle, worktreeId } } }
-    : { ok: false, error: { code: "terminal_handle_stale" } };
-  process.stdout.write(JSON.stringify(answer));
-  process.exit(worktreeId ? 0 : 1);
+  const id = (argv[3] ?? "").replace("orca_session_id:", "");
+  const places = readState<Record<string, string[]>>("places.json")[id];
+  const result = places && {
+    terminal: { handle: id, worktreeId: places[0] },
+    orcaSessionId: id,
+    places: places.map((worktreeId) => ({ worktreeId })),
+  };
+  process.stdout.write(JSON.stringify(result ? { ok: true, result } : { ok: false }));
+  process.exit(result ? 0 : 1);
 }
 
 process.stdout.write(behavior.stdout ?? JSON.stringify({ argv }));

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { cleanup, Harness, placeTerminals, TOKEN, until } from "../support/harness.ts";
+import { cleanup, Harness, setPlaces, TOKEN, until } from "../support/harness.ts";
 
 afterAll(cleanup);
 
@@ -136,49 +136,78 @@ describe("POST /run", () => {
     expect(h.orcaCalls()).toHaveLength(0);
   });
 
-  test("terminal commands only reach terminals of an allowed repo", async () => {
-    placeTerminals(h.l, {
-      inside: `repo-1::${h.l.worktree}`,
-      foreign: `repo-2::${h.l.worktree}`,
-      escaped: `repo-1::${h.l.outside}`,
-    });
-    const send = (handle: string) =>
-      h.run(["terminal", "send", "--terminal", handle, "--text", "make test", "--enter"]);
-    const ran = () => h.orcaCalls().filter(({ argv }) => (argv as string[])[1] !== "show");
+  /** Every command that names a terminal or an agent, by the flag that does. */
+  const commandsFor = (id: string): Record<string, string[][]> => ({
+    "--terminal": [
+      ["terminal", "send", "--terminal", id, "--text", "make test", "--enter"],
+      ["terminal", "read", "--terminal", id, "--json"],
+      ["terminal", "close", "--terminal", id],
+    ],
+    "--id": [
+      ["agent", "send", "--id", id, "--text", "go on"],
+      ["agent", "read", "--id", id, "--json"],
+    ],
+  });
+  /** What orca was told to do, without the questions where something is. */
+  const ran = () =>
+    h
+      .orcaCalls()
+      .map(({ argv }) => argv as string[])
+      .filter(([, verb]) => verb !== "show");
 
+  test("terminals and agents are only reached in an allowed repo", async () => {
+    setPlaces(h.l, {
+      inside: [`repo-1::${h.l.worktree}`],
+      foreign: [`repo-2::${h.l.worktree}`],
+      escaped: [`repo-1::${h.l.outside}`],
+    });
     const refusals = {
-      foreign: "--terminal: repo id not in allowlist",
-      escaped: "--terminal: path outside repo allowlist",
-      missing: "--terminal: no such terminal",
+      foreign: () => "repo id not in allowlist",
+      escaped: () => "path outside repo allowlist",
+      missing: (flag: string) => `no such ${flag === "--id" ? "agent" : "terminal"}`,
     };
-    for (const [handle, detail] of Object.entries(refusals)) {
-      const refused = { ok: false, error: "argument not allowed", detail };
-      expect(await send(handle)).toMatchObject({ status: 403, json: refused });
-      for (const verb of ["read", "close"]) {
-        const response = await h.run(["terminal", verb, "--terminal", handle]);
-        expect(response).toMatchObject({ status: 403, json: refused });
+    for (const [id, reason] of Object.entries(refusals)) {
+      for (const [flag, commands] of Object.entries(commandsFor(id))) {
+        const json = { error: "argument not allowed", detail: `${flag}: ${reason(flag)}` };
+        for (const argv of commands) expect(await h.run(argv)).toMatchObject({ status: 403, json });
       }
     }
-    expect(ran()).toHaveLength(0);
+    expect(ran()).toEqual([]);
 
-    expect((await send("inside")).status).toBe(200);
-    expect((await h.run(["terminal", "read", "--terminal", "inside", "--json"])).status).toBe(200);
-    expect(ran()).toHaveLength(2);
+    const allowed = Object.values(commandsFor("inside")).flat();
+    for (const argv of allowed) expect((await h.run(argv)).status).toBe(200);
+    expect(ran()).toEqual(allowed);
   });
 
-  test("when Orca cannot place a terminal, nothing is sent to it", async () => {
-    const send = () => h.run(["terminal", "send", "--terminal", "active", "--text", "x"]);
-    const ran = () => h.orcaCalls().filter(({ argv }) => (argv as string[])[1] !== "show");
+  test("an agent that is also open outside the allowlist, or nowhere, is out of reach", async () => {
+    const here = `repo-1::${h.l.worktree}`;
+    setPlaces(h.l, { shared: [here, `repo-2::${h.l.worktree}`], closed: [], mine: [here] });
+    const read = (id: string) => h.run(["agent", "read", "--id", id]);
+    expect((await read("shared")).status).toBe(403);
+    expect((await read("closed")).status).toBe(403);
+    expect(ran()).toEqual([]);
+    // Orca's "Copy Session ID" adds a prefix.
+    expect((await read("orca_session_id:mine")).status).toBe(200);
+  });
 
-    // An alias: orca answers for whichever terminal it stands for right now.
-    const terminal = { handle: "term_1", worktreeId: `repo-1::${h.l.worktree}` };
-    h.behave({ stdout: JSON.stringify({ ok: true, result: { terminal } }) });
-    expect((await send()).status).toBe(403);
+  test("when Orca cannot say where something is, nothing is sent to it", async () => {
+    const commands = Object.values(commandsFor("active")).flat();
+    const statuses = async () => {
+      const responses = [];
+      for (const argv of commands) responses.push((await h.run(argv)).status);
+      return new Set(responses);
+    };
+    // An alias: orca answers for whichever one it stands for right now.
+    const worktreeId = `repo-1::${h.l.worktree}`;
+    const terminal = { handle: "term_1", worktreeId };
+    const result = { terminal, orcaSessionId: "session-1", places: [{ worktreeId }] };
+    h.behave({ stdout: JSON.stringify({ ok: true, result }) });
+    expect(await statuses()).toEqual(new Set([403]));
     h.behave({ stdout: "not json" });
-    expect((await send()).status).toBe(403);
+    expect(await statuses()).toEqual(new Set([403]));
     h.behave({ stdout: '{"ok":false,"error":{"code":"runtime_unavailable"}}', exit: 1 });
-    expect(await send()).toMatchObject({ status: 503, json: { error: "orca unavailable" } });
-    expect(ran()).toHaveLength(0);
+    expect(await statuses()).toEqual(new Set([503]));
+    expect(ran()).toEqual([]);
   });
 
   test("unknown routes are 404 and wrong methods 405 with Allow", async () => {

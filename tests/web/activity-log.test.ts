@@ -47,6 +47,18 @@ describe("log", () => {
     ]);
   });
 
+  test("what an agent was told is quoted from the command", () => {
+    const launch = ["agent", "launch", "--worktree", "path:/w/shop/a", "--agent", "claude"];
+    const lines = linesOf([
+      event("run", { argv: ["agent", "send", "--id", "1", "--text", "계속해줘"], exit: 0 }),
+      event("run", { argv: [...launch, "--prompt", "고쳐줘"], exit: 0 }),
+    ]);
+    expect(lines).toMatchObject([
+      { action: "input", note: "계속해줘" },
+      { action: "run", subject: "a", note: "고쳐줘" },
+    ]);
+  });
+
   test("a line keeps its key while more lookups join it", () => {
     const first = event("run", { argv: ["status"], exit: 0 });
     const second = event("run", { argv: ["status"], exit: 0 });
@@ -120,6 +132,7 @@ describe("card", () => {
     expect(explain("worktree rm requires --worktree")).toBe("빠진 플래그 --worktree");
     expect(explain("--worktree: path outside repo allowlist")).toBe("허용한 저장소 밖의 경로");
     expect(explain("--terminal: no such terminal")).toBe("없는 터미널");
+    expect(explain("--id: no such agent")).toBe("없는 에이전트");
     expect(explain("--name: invalid value")).toBe("잘못 쓴 플래그 --name");
     expect(explain("worktree: allowed subcommands are list, show")).toBe(
       "허용하지 않는 명령 worktree",

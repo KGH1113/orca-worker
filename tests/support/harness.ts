@@ -111,9 +111,9 @@ export function layout() {
 }
 export type Layout = ReturnType<typeof layout>;
 
-/** Terminals the fake orca knows, as handle → `<repo id>::<path>`. */
-export function placeTerminals(l: Layout, terminals: Record<string, string>): void {
-  fs.writeFileSync(path.join(l.state, "terminals.json"), JSON.stringify(terminals));
+/** Terminals and agents the fake orca knows: id → worktrees as `<repo id>::<path>`. */
+export function setPlaces(l: Layout, places: Record<string, readonly string[]>): void {
+  fs.writeFileSync(path.join(l.state, "places.json"), JSON.stringify(places));
 }
 
 /** A token as the server config lists it. */
