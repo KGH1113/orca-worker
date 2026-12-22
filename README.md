@@ -14,10 +14,7 @@
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
-  <img src="docs/images/dashboard-light.png" alt="승인 대기 중인 워크트리 삭제 요청과 최근 활동을 보여 주는 대시보드" width="860">
-</picture>
+<img src="docs/images/dashboard.png" alt="대시보드. 왼쪽에는 에이전트가 한 일의 기록이 있고, 오른쪽에는 워크트리 삭제를 승인할지 묻는 요청이 남은 시간과 함께 떠 있습니다." width="860">
 
 </div>
 
@@ -34,13 +31,15 @@ flowchart LR
 
 ## 특징
 
-- **허용 목록** — 정해진 명령과 플래그만 받습니다. 판단이 애매하면 거부하고, 셸은 거치지 않습니다.
-- **사람의 승인** — 워크트리 삭제는 대기열에 들어갑니다. 10분 안에 사람이 승인하면 한 번만 실행됩니다.
-- **서로 믿지 않는 두 기기** — agent는 서버가 보낸 명령도 그대로 믿지 않습니다. 허용 목록과 실제 경로를 직접 다시 확인한 뒤에 실행합니다.
-- **열린 포트 없음** — Orca가 있는 컴퓨터는 밖으로 연결만 합니다. 서버도 localhost와 Tailscale 주소에서만 듣습니다.
-- **실시간 대시보드** — 새 요청과 실행 결과가 새로 고침 없이 나타납니다.
-- **감사 로그** — 모든 호출과 승인을 기록하고, 토큰은 남기지 않습니다.
-- **단일 바이너리** — 대시보드까지 실행 파일 하나에 들어 있습니다.
+<table>
+  <tr><th align="left" nowrap>허용 목록</th><td>정해진 명령과 플래그만 받습니다. 판단이 애매하면 거부하고, 셸은 거치지 않습니다.</td></tr>
+  <tr><th align="left" nowrap>사람의 승인</th><td>워크트리 삭제는 바로 실행되지 않습니다. 10분 안에 사람이 승인하면 한 번만 실행됩니다.</td></tr>
+  <tr><th align="left" nowrap>이중 확인</th><td>agent는 서버가 보낸 명령도 그대로 믿지 않고, 허용 목록과 실제 경로를 직접 다시 확인합니다.</td></tr>
+  <tr><th align="left" nowrap>열린 포트 없음</th><td>Orca가 있는 컴퓨터는 밖으로 연결만 합니다. 서버도 localhost와 Tailscale 주소에서만 듣습니다.</td></tr>
+  <tr><th align="left" nowrap>대시보드</th><td>무엇이 지워지고 무엇이 남는지 보고 승인하거나 거부합니다. 새 요청과 실행 결과는 새로 고침 없이 나타나고, 휴대폰에서도 쓸 수 있습니다.</td></tr>
+  <tr><th align="left" nowrap>감사 로그</th><td>모든 호출과 승인을 기록하고, 토큰은 남기지 않습니다.</td></tr>
+  <tr><th align="left" nowrap>단일 바이너리</th><td>대시보드까지 실행 파일 하나에 들어 있습니다.</td></tr>
+</table>
 
 <br>
 
