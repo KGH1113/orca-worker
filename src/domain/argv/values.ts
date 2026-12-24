@@ -16,6 +16,7 @@ const REF = /^[^\s~^:?*[\\]{1,200}$/u;
 /** One check per value kind: a new kind is a new entry here and nothing else. */
 const CHECKS: Readonly<Record<Exclude<NamedKind, "bool">, ValueCheck>> = {
   text: checkText,
+  message: checkMessage,
   clearable: checkText,
   number: matching((value) => NUMBER.test(value)),
   seconds: matching((value) => POSITIVE.test(value)),
@@ -49,6 +50,16 @@ const CONTROL = /[\p{Cc}--[\n\t]]/v;
 
 function checkText(flag: string, value: string): void {
   if (CONTROL.test(value)) throw notAllowed(`${flag}: control character`);
+}
+
+/** Also behind spaces and characters nobody sees: agents trim before they look. */
+const SHELL_MODE = /^[\s\p{C}\p{Default_Ignorable_Code_Point}]*[!！]/u;
+
+function checkMessage(flag: string, value: string): void {
+  checkText(flag, value);
+  if (SHELL_MODE.test(value)) {
+    throw notAllowed(`${flag}: starts with !, which some agents run in a shell`);
+  }
 }
 
 function matching(accepts: (value: string) => boolean): ValueCheck {

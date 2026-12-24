@@ -15,7 +15,8 @@ test("the overview has every command with every flag, and what is required stand
     const line = lines.find((candidate) => `${candidate} `.startsWith(`${key} `)) ?? "";
     for (const flag of Object.keys(spec.flags)) expect(line).toMatch(new RegExp(`${flag}\\b`));
   }
-  expect(lines).toContain("agent send --id <agent> --text <text> [--now] [--json]");
+  expect(lines).toContain("agent send --id <agent> --text <message> [--now] [--json]");
+  expect(help()).toContain("it must not start with !");
   expect(lines).toContain(
     "agent list (--worktree <worktree> | --json) [--state <working|blocked|waiting|done>]",
   );

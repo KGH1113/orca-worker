@@ -52,6 +52,7 @@ const ABOUT: Readonly<Record<CommandKey, string>> = {
 /** What stands for the value of a flag, and where to get one. */
 const VALUES: Readonly<Record<Exclude<ArgKind & string, "bool">, readonly [string, string?]>> = {
   text: ["text"],
+  message: ["message", "text for an agent; it must not start with !"],
   clearable: ["text"],
   number: ["n"],
   seconds: ["seconds"],

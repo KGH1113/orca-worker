@@ -5,6 +5,8 @@ import { canonicalJson } from "../../shared/json.ts";
 export type NamedKind =
   | "bool"
   | "text"
+  /** Text for an agent. Several of them run one that starts with `!` in a shell, unseen by the model. */
+  | "message"
   /** Text that `--flag=` clears. */
   | "clearable"
   | "number"
@@ -49,7 +51,7 @@ export const COMMANDS = {
       "--repo": "repo",
       "--name": "name",
       "--agent": "ident",
-      "--prompt": "text",
+      "--prompt": "message",
       "--model": "text",
       "--effort": "text",
       "--surface": ["chat", "terminal"],
@@ -166,7 +168,7 @@ export const COMMANDS = {
     flags: {
       "--worktree": "worktree",
       "--agent": "ident",
-      "--prompt": "text",
+      "--prompt": "message",
       "--model": "text",
       "--effort": "text",
       "--surface": ["chat", "terminal"],
@@ -191,7 +193,7 @@ export const COMMANDS = {
     required: [["--id"]],
   },
   "agent send": {
-    flags: { "--id": "agent", "--text": "text", "--now": "bool", "--json": "bool" },
+    flags: { "--id": "agent", "--text": "message", "--now": "bool", "--json": "bool" },
     required: [["--id"], ["--text"]],
   },
   "agent wait": {

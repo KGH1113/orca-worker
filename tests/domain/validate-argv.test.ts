@@ -31,6 +31,38 @@ describe("validateArgv with a repo policy", () => {
   };
   const worktree = `path:${l.worktree}`;
 
+  test("a text for an agent cannot open a shell, a terminal takes any text", () => {
+    const create = ["worktree", "create", "--repo", "id:repo-1", "--name", "x", "--agent", "codex"];
+    const takers = [
+      (text: string) => ["agent", "send", "--id", "a", `--text=${text}`],
+      (text: string) => [
+        "agent",
+        "launch",
+        "--worktree",
+        worktree,
+        "--agent=codex",
+        `--prompt=${text}`,
+      ],
+      (text: string) => [...create, `--prompt=${text}`],
+    ];
+    for (const taker of takers) {
+      for (const text of [
+        "!ls",
+        "  !ls",
+        "\n\t! ls",
+        "\u200b!ls",
+        "\u2060\ufe0f\u00a0!ls",
+        "！ls",
+      ]) {
+        expect(refuseArgument(taker(text))).toContain("starts with !");
+      }
+      for (const text of ["ls!", "좋아요!", "a\n!ls", "/review", "$skill", "?!"])
+        accept(taker(text));
+    }
+    accept(["terminal", "send", "--terminal", "t", "--text", "!ls"]);
+    accept(["worktree", "set", "--worktree", worktree, "--comment", "!중요"]);
+  });
+
   test("accepts the allowed commands", () => {
     const cases: [string[], CommandKey][] = [
       [
