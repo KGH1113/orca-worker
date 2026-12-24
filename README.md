@@ -34,7 +34,7 @@ flowchart LR
 <table>
   <tr><th align="left" nowrap>허용 목록</th><td>정해진 명령과 플래그만 받습니다. 판단이 애매하면 거부하고, 셸은 거치지 않습니다.</td></tr>
   <tr><th align="left" nowrap>권한</th><td>토큰마다 보기만, 물어보고 실행, 바로 실행 중 하나를 정합니다. 새 토큰은 물어보고 실행합니다.</td></tr>
-  <tr><th align="left" nowrap>사람의 승인</th><td>물어봐야 하는 명령과 워크트리 삭제는 10분 안에 사람이 승인하면 한 번만 실행됩니다. 삭제 말고는 한 시간 동안 묻지 않도록 허용할 수 있습니다.</td></tr>
+  <tr><th align="left" nowrap>사람의 승인</th><td>물어봐야 하는 명령과 워크트리 삭제는 10분 안에 사람이 승인하면 한 번만 실행됩니다. 한동안 묻지 않도록 허용할 수도 있습니다. relay를 연결하면 그 허용은 낯선 사람의 글을 읽는 순간 끝납니다.</td></tr>
   <tr><th align="left" nowrap>이중 확인</th><td>agent는 서버가 보낸 명령도 그대로 믿지 않고, 허용 목록과 실제 경로를 직접 다시 확인합니다.</td></tr>
   <tr><th align="left" nowrap>열린 포트 없음</th><td>Orca가 있는 컴퓨터는 밖으로 연결만 합니다. 서버도 localhost와 Tailscale 주소에서만 듣습니다.</td></tr>
   <tr><th align="left" nowrap>대시보드</th><td>무엇이 지워지고 무엇이 남는지 보고 승인하거나 거부합니다. 새 요청과 실행 결과는 새로 고침 없이 나타나고, 휴대폰에서도 쓸 수 있습니다.</td></tr>
