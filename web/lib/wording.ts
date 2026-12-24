@@ -1,3 +1,4 @@
+import type { GrantLength, Hold, PendingView } from "../../src/interfaces/dashboard/contract.ts";
 import { commandOf, type Flag, flagsOf, flagValue, folderName, worktreeName } from "./argv.ts";
 
 /** Everything the page says about a request, from the question to its outcome. */
@@ -371,3 +372,46 @@ export function subjectParticle(name: string): "이" | "가" {
   const code = (name.codePointAt(name.length - 1) ?? 0) - 0xac00;
   return code >= 0 && code <= 0xd7a3 - 0xac00 && code % 28 !== 0 ? "이" : "가";
 }
+
+/**
+ * What the second button allows: the token goes on without asking, for a while. A day is only
+ * offered where somebody notices what the token's holder reads.
+ */
+export const GRANTS: Readonly<
+  Record<GrantLength, { readonly button: string; readonly means: string }>
+> = {
+  hour: { button: "1시간 허용", means: "한 시간 동안 묻지 않고 실행합니다." },
+  day: {
+    button: "계속 허용",
+    means: "길어도 하루 동안 묻지 않고 실행합니다. 다른 사람의 글을 읽으면 끝납니다.",
+  },
+};
+
+/** Whoever has just read text from strangers may be passing on their instructions. */
+export function readWarning({ createdAt, read, grant, argv }: PendingView): string | null {
+  const only =
+    grant === null && !ALWAYS_ASKED.has(commandOf(argv))
+      ? " 그래서 이번만 허용할 수 있습니다."
+      : "";
+  if (!read) return `다른 사람의 글을 읽었는지 확인하지 못했습니다.${only}`;
+  if (read.hold) return `${HOLD[read.hold]}${only} 직접 시킨 일이 맞는지 확인하세요.`;
+  if (read.at === null) return null;
+  const ms = Date.parse(createdAt) - Date.parse(read.at);
+  return `이 요청을 보내기 ${before(ms)} 다른 사람의 글을 읽었습니다.${only} 직접 시킨 일이 맞는지 확인하세요.`;
+}
+
+function before(ms: number): string {
+  const minutes = ms / 60_000;
+  if (minutes < 1) return "바로 전에";
+  if (minutes < 59.5) return `${Math.round(minutes)}분 전에`;
+  const hours = minutes / 60;
+  return hours < 47.5 ? `${Math.round(hours)}시간 전에` : `${Math.round(hours / 24)}일 전에`;
+}
+
+const HOLD: Readonly<Record<Hold, string>> = {
+  reading: "이 요청을 보낸 쪽이 지금 다른 사람의 글을 처리하고 있습니다.",
+  stopped: "이 요청을 보낸 쪽은 지금 멈춰 둔 상태입니다.",
+};
+
+/** Never covered by a longer permission, whatever was read. */
+const ALWAYS_ASKED: ReadonlySet<string> = new Set(["worktree rm", "terminal send"]);

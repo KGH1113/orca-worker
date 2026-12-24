@@ -1,3 +1,5 @@
+import type { GrantLength } from "./access.ts";
+import type { Exposure } from "./exposure.ts";
 import { MAX_PENDING, MAX_PENDING_PER_TOKEN, PENDING_TTL_S } from "./limits.ts";
 
 /** `rm-` for what a person always decides, `do-` for what a token has to ask for. */
@@ -8,7 +10,7 @@ export const APPROVERS = ["cli", "dashboard", "discord"] as const;
 export type Approver = (typeof APPROVERS)[number];
 
 export interface ApproveOptions {
-  /** The person also allows whatever else this token asks for, for GRANT_TTL_S. Never covers gated commands. */
+  /** The person also lets this token go on without asking, as `PendingApproval.grant` says. */
   readonly grant?: boolean;
 }
 
@@ -24,6 +26,12 @@ export interface PendingApproval {
   readonly argv: readonly string[];
   /** The repo and workspace it is about, as far as the agent could tell. */
   readonly place: string | null;
+  /** What the caller had read by then, which the person is told. Undefined when nobody could tell. */
+  readonly read: Exposure | undefined;
+  /** What the person may allow beyond this one request, if anything. */
+  readonly grant: GrantLength | null;
+  /** `Consent.epoch` when it was asked. */
+  readonly epoch: number;
   readonly requestedBy: string;
   readonly requestedTimeoutS: number | null;
   readonly createdAt: number;
@@ -52,9 +60,7 @@ export class ApprovalQueue {
     return this.items.size >= MAX_PENDING || own.length >= MAX_PENDING_PER_TOKEN;
   }
 
-  add(
-    request: Pick<PendingApproval, "argv" | "place" | "requestedBy" | "requestedTimeoutS">,
-  ): PendingApproval {
+  add(request: Omit<PendingApproval, "id" | "createdAt" | "expiresAt">): PendingApproval {
     const createdAt = this.now();
     let id = this.newId(request.argv);
     while (this.items.has(id)) id = this.newId(request.argv);
@@ -62,6 +68,9 @@ export class ApprovalQueue {
       id,
       argv: [...request.argv],
       place: request.place,
+      read: request.read,
+      grant: request.grant,
+      epoch: request.epoch,
       requestedBy: request.requestedBy,
       requestedTimeoutS: request.requestedTimeoutS,
       createdAt,

@@ -32,6 +32,8 @@ export interface ApprovalRequest extends PendingView {
   readonly outcome: Outcome | null;
   /** The last decision had no effect, so the request still waits. */
   readonly failedAttempt: Decision | null;
+  /** It was to be allowed for a while, and only this one time counted. */
+  readonly onlyOnce: boolean;
 }
 
 interface Ending {
@@ -45,8 +47,8 @@ export function isWaiting({ decision, outcome }: ApprovalRequest): boolean {
 }
 
 /** Nothing about this ending needs the user's attention. */
-export function isSettledWell({ outcome }: ApprovalRequest): boolean {
-  return ["done", "denied", "expired", "gone"].includes(outcome?.kind ?? "");
+export function isSettledWell({ outcome, onlyOnce }: ApprovalRequest): boolean {
+  return !onlyOnce && ["done", "denied", "expired", "gone"].includes(outcome?.kind ?? "");
 }
 
 /**
@@ -79,6 +81,7 @@ export function reconcile(
       decision: null,
       outcome: null,
       failedAttempt: null,
+      onlyOnce: false,
     }));
   const changed = arrived.length > 0 || current.some((request, i) => request !== shown[i]);
   return changed ? [...current, ...arrived] : shown;
@@ -94,7 +97,8 @@ export function answered(
   answer: Answer | null,
   activity: readonly Activity[],
 ): ApprovalRequest {
-  const ended = (outcome: Outcome) => ({ ...request, outcome });
+  const onlyOnce = answer !== null && "granted" in answer && answer.granted === false;
+  const ended = (outcome: Outcome) => ({ ...request, outcome, onlyOnce });
   if (!answer) return request.decision?.kind === "deny" ? waitingAgain(request) : ended(UNCERTAIN);
   switch (answer.status) {
     case "executed": {

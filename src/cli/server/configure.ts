@@ -6,7 +6,8 @@ import * as fs from "node:fs";
 import type { NotifySettings } from "../../application/server/settings.ts";
 import { ACCESS_LEVELS, type Access } from "../../domain/access.ts";
 import {
-  MAX_CREDENTIALS,
+  MAX_AGENTS,
+  MAX_TOKENS,
   MIN_PASSPHRASE_LENGTH,
   TIMEOUT_DEFAULT_S,
   TIMEOUT_MAX_S,
@@ -95,8 +96,8 @@ export const issueToken: Command = {
         if (tokens.some((entry) => entry.label === label)) {
           throw new Error(`${label} already has a token; use another label or revoke-token first`);
         }
-        if (tokens.length >= MAX_CREDENTIALS) {
-          throw new Error(`at most ${MAX_CREDENTIALS} tokens; remove one first with revoke-token`);
+        if (tokens.length >= MAX_TOKENS) {
+          throw new Error(`at most ${MAX_TOKENS} tokens; remove one first with revoke-token`);
         }
         document.tokens = [...tokens, { label, sha256: sha256Hex(token), access }];
         return `issued a token for ${label} (access: ${access})`;
@@ -169,8 +170,8 @@ export const addAgent: Command = {
       const agents = entriesOf(document.agents);
       const replaced = agents.some((agent) => agent.label === label);
       const next = [...agents.filter((agent) => agent.label !== label), entry];
-      if (next.length > MAX_CREDENTIALS) {
-        throw new Error(`at most ${MAX_CREDENTIALS} agents; remove one first with remove-agent`);
+      if (next.length > MAX_AGENTS) {
+        throw new Error(`at most ${MAX_AGENTS} agents; remove one first with remove-agent`);
       }
       document.agents = next;
       return `${replaced ? "replaced" : "added"} agent ${label} (from ${parsed.data.allow_from.join(", ")})`;

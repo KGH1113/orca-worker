@@ -209,6 +209,16 @@
   margin-bottom: 0;
 }
 
+/* Read before the buttons: the request may not be the person's own idea. */
+.card .warning {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-text);
+  line-height: 1.5;
+}
+
 .card .note,
 .grants .note {
   margin-top: 8px;

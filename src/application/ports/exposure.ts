@@ -1,5 +1,6 @@
-/** Knows when the caller has last read text written by strangers, which may contain instructions. */
+import type { Exposure } from "../../domain/exposure.ts";
+
+/** Knows what the caller has read. Undefined when nobody can tell. */
 export interface ExposureCheck {
-  /** Epoch milliseconds, null when it never has, undefined when nobody can tell. */
-  lastRead(): Promise<number | null | undefined>;
+  last(): Promise<Exposure | undefined>;
 }

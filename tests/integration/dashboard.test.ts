@@ -272,7 +272,7 @@ describe("asking before acting", () => {
       expect(events.last()?.pending[0]).toMatchObject({
         argv: create("a"),
         place: "repo",
-        grantable: true,
+        grant: "hour",
         requestedBy: "arlo",
       });
       expect((await tab.post("approve", { id })).json.status).toBe("executed");
@@ -294,7 +294,7 @@ describe("asking before acting", () => {
       // Deleting is still asked about, and has no hour to give.
       expect((await h.run(rm(h))).status).toBe(202);
       await until(() => events.last()?.pending.length === 1, 2000, "removal snapshot");
-      expect(events.last()?.pending[0]?.grantable).toBe(false);
+      expect(events.last()?.pending[0]?.grant).toBeNull();
 
       expect((await tab.post("end-grant", { label: "arlo" }, { "x-csrf-token": "" })).status).toBe(
         403,

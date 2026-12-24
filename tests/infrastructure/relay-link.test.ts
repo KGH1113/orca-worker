@@ -8,6 +8,7 @@ import {
   type CommandKey,
   type CommandSpec,
 } from "../../src/domain/argv/command-table.ts";
+import { HOLDS, type Hold, NEVER_EXPOSED } from "../../src/domain/exposure.ts";
 import { LineLogger } from "../../src/infrastructure/logging/line-logger.ts";
 import { SecretRedactor } from "../../src/infrastructure/logging/secret-redactor.ts";
 import { requestText } from "../../src/infrastructure/notifications/request-text.ts";
@@ -45,6 +46,9 @@ function request(argv: string[], place: string | null = null): PendingApproval {
     id: "do-0001",
     argv,
     place,
+    read: NEVER_EXPOSED,
+    grant: "hour",
+    epoch: 0,
     requestedBy: "arlo",
     requestedTimeoutS: null,
     createdAt: Date.now(),
@@ -56,14 +60,29 @@ const SEND = ["agent", "send", "--id", "agent-1", "--text", "고쳐 주세요"];
 
 describe("exposure", () => {
   test("is what the relay says, and unknown when it says nothing clear", async () => {
-    const { relay, link, clock } = setup();
-    expect(await link.lastRead()).toBeNull();
-    relay.memberTextAt = clock.now - 599_000;
-    expect(await link.lastRead()).toBe(clock.now - 599_000);
-    for (const odd of ["yesterday", undefined, {}]) {
-      relay.memberTextAt = odd;
-      expect(await link.lastRead()).toBeUndefined();
+    const { relay, link } = setup();
+    expect(await link.last()).toEqual(NEVER_EXPOSED);
+    const at = 1_790_000_000_000;
+    relay.memberTextAt = at;
+    expect(await link.last()).toEqual({ ...NEVER_EXPOSED, at });
+    relay.stoppedAt = at + 1;
+    for (const hold of HOLDS) {
+      relay.hold = hold;
+      expect(await link.last()).toEqual({ at, stoppedAt: at + 1, hold });
     }
+    // Left out by an earlier relay, or said by a later one: better to ask than to guess.
+    for (const [part, odd] of [
+      ["hold", [undefined, "resting", true, 1, {}]],
+      ["memberTextAt", [undefined, "yesterday", {}, 1.5, true]],
+      ["stoppedAt", [undefined, "yesterday", {}, 1.5, true]],
+    ] as const) {
+      for (const value of odd) {
+        relay[part] = value;
+        expect([part, value, await link.last()]).toEqual([part, value, undefined]);
+      }
+      relay[part] = null;
+    }
+    expect(await link.last()).toEqual(NEVER_EXPOSED);
   });
 
   test("is unknown when the relay is down, slow, stalls, fails or talks nonsense", async () => {
@@ -71,18 +90,29 @@ describe("exposure", () => {
     for (const fault of [503, 429, 401, "garbage", "hang", "stall"] as const) {
       relay.faults.exposure.push(fault);
       const startedAt = performance.now();
-      expect(await link.lastRead()).toBeUndefined();
+      expect(await link.last()).toBeUndefined();
       expect(performance.now() - startedAt).toBeLessThan(1000);
     }
-    expect(await link.lastRead()).toBeNull();
+    expect(await link.last()).toBeDefined();
     await relay.stop();
-    expect(await link.lastRead()).toBeUndefined();
+    expect(await link.last()).toBeUndefined();
+  });
+
+  test("an outage is logged once, and once more when there is another", async () => {
+    const { relay, link, logs } = setup();
+    for (const _ of [1, 2]) {
+      relay.faults.exposure.push(503, 503, 503);
+      for (let i = 0; i < 4; i += 1) await link.last();
+    }
+    expect(
+      logs.filter((line) => line.includes("cannot tell what the caller has read")),
+    ).toHaveLength(2);
   });
 
   test("is asked every time", async () => {
     const { relay, link } = setup();
-    await link.lastRead();
-    await link.lastRead();
+    await link.last();
+    await link.last();
     expect(relay.count("/orca/exposure")).toBe(2);
   });
 });
@@ -107,6 +137,17 @@ describe("delivery", () => {
       complete: true,
     });
     expect(relay.hits[0]?.authorization).toBe(`Bearer ${RELAY_TOKEN}`);
+  });
+
+  test("a longer grant is named, so that the button can say so", async () => {
+    const { relay, link } = setup();
+    link.waiting({ ...request(SEND), grant: "day" });
+    link.waiting({ ...request(SEND), id: "do-0002", grant: null });
+    await until(() => relay.requests.length === 2);
+    const byId = Object.fromEntries(relay.requests.map((one) => [one.id, one]));
+    expect(byId["do-0001"]).toMatchObject({ can_grant: true, grant_length: "day" });
+    expect(byId["do-0002"]).toMatchObject({ can_grant: false });
+    expect(byId["do-0002"]).not.toHaveProperty("grant_length");
   });
 
   test("503 and nonsense are tried again; 409 is not", async () => {
@@ -139,6 +180,23 @@ describe("delivery", () => {
     expect(relay.count("/orca/approvals/ended")).toBe(3);
   });
 
+  test("the ending says whether the longer permission was given, if there was a word", async () => {
+    const { relay, link } = setup();
+    const endings = [
+      { kind: "done", approver: "discord" },
+      { kind: "done", approver: "discord", granted: true },
+      { kind: "unclear", approver: "discord", granted: false },
+    ] as const;
+    for (const [i, ending] of endings.entries()) {
+      link.ended({ ...request(SEND), id: `do-000${i}` }, ending);
+    }
+    await until(() => relay.ended.length === 3);
+    const byId = Object.fromEntries(relay.ended.map((one) => [one.id, one]));
+    expect(byId["do-0000"]).not.toHaveProperty("granted");
+    expect(byId["do-0001"]).toMatchObject({ outcome: "done", granted: true });
+    expect(byId["do-0002"]).toMatchObject({ outcome: "unclear", granted: false });
+  });
+
   test("nothing is asked while nothing waits, nor without a relay", async () => {
     const { relay, link, state } = setup();
     link.start({ list: () => [], approve: unused, deny: unused });
@@ -157,7 +215,7 @@ describe("delivery", () => {
     state.settings = null;
     link.waiting(item);
     link.ended(item, { kind: "expired" });
-    expect(await link.lastRead()).toBeNull();
+    expect(await link.last()).toEqual(NEVER_EXPOSED);
     await Bun.sleep(50);
     expect(relay.hits).toHaveLength(asked);
   });
@@ -168,7 +226,7 @@ describe("delivery", () => {
     link.waiting(request(SEND));
     await until(() => logs.length > 0);
     await relay.stop();
-    await link.lastRead();
+    await link.last();
     expect(logs.join("")).not.toContain(RELAY_TOKEN);
   });
 });
@@ -254,6 +312,52 @@ describe("what a person reads", () => {
       "실행 옵션": "설정 스크립트: 실행합니다 (run)\n저장소의 훅 스크립트를 실행합니다",
     });
     expect(requestText(request(argv.slice(0, 4))).title).toBe("워크트리 만들기");
+  });
+
+  test("a request that follows strangers' text says so first", () => {
+    const createdAt = Date.now();
+    const first = (at: number | null, change: Partial<PendingApproval> = {}) => {
+      const read = { ...NEVER_EXPOSED, at };
+      const item = { ...request(SEND), createdAt, read, ...change };
+      const [field] = requestText(item).fields;
+      return field?.name === "확인" ? field.value : null;
+    };
+    expect(first(null)).toBeNull();
+    expect(first(createdAt - 200_000)).toBe(
+      "이 요청을 보내기 3분 전에 다른 사람의 글을 읽었습니다. 직접 시킨 일이 맞는지 확인하세요.",
+    );
+    // The relay's clock may be a little ahead.
+    expect(first(createdAt + 5)).toContain("바로 전에");
+    expect(first(createdAt - 3 * 3_600_000)).toContain("3시간 전에");
+    // A caller that was talked into something would only have to wait until nobody mentions it.
+    expect(first(createdAt - 25 * 3_600_000)).toContain("25시간 전에");
+    expect(first(createdAt - 30 * 24 * 3_600_000)).toContain("30일 전에");
+    const held = (hold: Hold) => ({ read: { ...NEVER_EXPOSED, hold }, grant: null });
+    expect(first(null, held("reading"))).toContain("지금 다른 사람의 글을 처리하고 있습니다.");
+    expect(first(null, held("stopped"))).toContain("지금 멈춰 둔 상태입니다.");
+    expect(first(null, { read: undefined, grant: null })).toContain("확인하지 못했습니다");
+  });
+
+  test("the warning says why only once is possible, unless it always is", () => {
+    const only = "그래서 이번만 허용할 수 있습니다";
+    const text = (argv: string[], grant: PendingApproval["grant"]) =>
+      requestText({ ...request(argv), read: { ...NEVER_EXPOSED, at: Date.now() }, grant }).fields[0]
+        ?.value;
+    expect(text(SEND, null)).toContain(only);
+    expect(text(SEND, "hour")).not.toContain(only);
+    expect(text(["terminal", "send", "--terminal=t1", "--text=ls"], null)).not.toContain(only);
+  });
+
+  test("a warning takes no room from a text that fills the message", () => {
+    // The place, the agent, the warning and five pages are all that fits.
+    const text = "가".repeat(4500);
+    const item = { ...request(["agent", "send", "--id", "a", "--text", text], "shop / fix") };
+    for (const at of [null, Date.now()]) {
+      const { fields, complete } = requestText({ ...item, read: { ...NEVER_EXPOSED, at } });
+      expect(complete).toBe(true);
+      const parts = fields.filter(({ name }) => name.startsWith("보낼 글"));
+      expect(parts.map(({ value }) => value).join("")).toBe(text);
+    }
   });
 
   test("a long text is shown in full, in several fields", () => {

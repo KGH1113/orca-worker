@@ -6,8 +6,10 @@ import type {
   PendingView,
 } from "../../application/server/approval-service.ts";
 import type { GrantView } from "../../application/server/consent.ts";
+import type { GrantLength } from "../../domain/access.ts";
+import type { Hold } from "../../domain/exposure.ts";
 
-export type { Activity, ApprovalResult, DenyResult, GrantView, PendingView };
+export type { Activity, ApprovalResult, DenyResult, GrantLength, GrantView, Hold, PendingView };
 
 export const DASHBOARD_PATH = "/dashboard";
 export const DASHBOARD_API = `${DASHBOARD_PATH}/api`;

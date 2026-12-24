@@ -126,9 +126,10 @@ export class ServerApp implements AdminHost {
         relay.ended(item, ending);
       },
     };
+    const exposure = options.exposure ?? relay;
     this.consent = new Consent({
       now,
-      exposure: options.exposure ?? relay,
+      exposure,
       audit,
       logger,
       changed,
@@ -142,6 +143,7 @@ export class ServerApp implements AdminHost {
       logger,
       notifier: notifiers,
       consent,
+      exposure,
       changed,
     });
     const { approvals, access } = this;
@@ -192,7 +194,7 @@ export class ServerApp implements AdminHost {
     this.warnAboutFullAccess();
     this.sweeper = setInterval(() => {
       this.approvals.sweep();
-      this.consent.sweep();
+      void this.consent.sweep();
     }, SWEEP_INTERVAL_MS);
   }
 

@@ -6,6 +6,7 @@ import {
   type ApprovalRequest,
   answered,
   decided,
+  isSettledWell,
   isWaiting,
   reconcile,
 } from "../../web/state/requests.ts";
@@ -183,10 +184,23 @@ describe("answers", () => {
   });
 });
 
+test("a longer permission that did not take is said, and the card stays", () => {
+  const done = answered(approved(), executed({}), []);
+  expect(done.onlyOnce).toBe(false);
+  expect(isSettledWell(done)).toBe(true);
+  expect(answered(approved(), { ...executed({}), granted: true } as ApprovalResult, [])).toEqual(
+    done,
+  );
+  const once = answered(approved(), { ...executed({}), granted: false } as ApprovalResult, []);
+  expect(once).toMatchObject({ onlyOnce: true, outcome: { kind: "done" } });
+  expect(isSettledWell(once)).toBe(false);
+});
+
 test("a grant keeps its countdown until it is given again", () => {
   const grant = {
     label: "arlo",
     givenBy: "dashboard",
+    length: "hour",
     expiresAt: "2026-12-22T11:42:00Z",
     expiresIn: 3600,
   } as const;

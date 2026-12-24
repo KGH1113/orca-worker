@@ -2,6 +2,8 @@
  * Stands in for the relay on a local port, keeping to its side of the HTTP contract: it records
  * every request, repeats a decision until the request is reported as ended, and can misbehave.
  */
+import { isRecord } from "../../src/shared/json.ts";
+
 export const RELAY_TOKEN = `relay-${"r".repeat(42)}`;
 
 export interface RelayRequest {
@@ -11,6 +13,7 @@ export interface RelayRequest {
   readonly fields: readonly { readonly name: string; readonly value: string }[];
   readonly expires_at: number;
   readonly can_grant: boolean;
+  readonly grant_length?: string;
   readonly complete: boolean;
 }
 
@@ -18,7 +21,6 @@ export interface RelayDecision {
   readonly id: string;
   readonly expires_at: number;
   readonly decision: string;
-  readonly decided_at: number;
 }
 
 export interface RelayEnded {
@@ -26,6 +28,7 @@ export interface RelayEnded {
   readonly expires_at: number;
   readonly outcome: string;
   readonly by: string | null;
+  readonly granted?: boolean;
 }
 
 interface Hit {
@@ -38,6 +41,22 @@ interface Hit {
 export type Fault = number | "garbage" | "hang" | "stall";
 
 type Route = "approvals" | "decisions" | "ended" | "exposure";
+
+const APPROVAL = ["id", "requested_by", "title", "fields", "expires_at", "can_grant", "complete"];
+const ENDED = ["id", "expires_at", "outcome", "by"];
+
+/** Like the relay, which refuses a body with anything missing or unknown in it. */
+function hasFields(
+  body: unknown,
+  required: readonly string[],
+  optional: Record<string, unknown[]>,
+) {
+  if (!isRecord(body)) return false;
+  const known = Object.entries(body).every(
+    ([key, value]) => required.includes(key) || optional[key]?.includes(value),
+  );
+  return known && required.every((key) => key in body);
+}
 
 export function fakeRelay() {
   const hits: Hit[] = [];
@@ -57,6 +76,8 @@ export function fakeRelay() {
     decisions,
     faults,
     memberTextAt: null as unknown,
+    stoppedAt: null as unknown,
+    hold: null as unknown,
     get url() {
       return `http://127.0.0.1:${port}`;
     },
@@ -74,7 +95,7 @@ export function fakeRelay() {
     /** The owner presses a button. */
     decide(request: { id: string; expires_at: number }, decision: string) {
       const { id, expires_at } = request;
-      decisions.push({ id, expires_at, decision, decided_at: Date.now() });
+      decisions.push({ id, expires_at, decision });
       for (const resolve of wake) resolve();
     },
     count(path: string) {
@@ -96,6 +117,7 @@ export function fakeRelay() {
 
     const route = path.split("/").at(-1) as Route;
     const body = request.method === "POST" ? await request.json() : undefined;
+    const refused = () => Response.json({ error: "Invalid request" }, { status: 400 });
     const fault = faults[route]?.shift();
     if (typeof fault === "number") return Response.json({ ok: false }, { status: fault });
     if (fault === "garbage") return new Response("<html>oops</html>");
@@ -107,13 +129,19 @@ export function fakeRelay() {
 
     switch (path) {
       case "/orca/approvals":
+        if (!hasFields(body, APPROVAL, { grant_length: ["hour", "day"] })) return refused();
         requests.push(body as RelayRequest);
         return Response.json({ ok: true });
       case "/orca/approvals/ended":
+        if (!hasFields(body, ENDED, { granted: [true, false] })) return refused();
         ended.push(body as RelayEnded);
         return Response.json({ ok: true });
       case "/orca/exposure":
-        return Response.json({ member_text_at: relay.memberTextAt });
+        return Response.json({
+          member_text_at: relay.memberTextAt,
+          stopped_at: relay.stoppedAt,
+          hold: relay.hold,
+        });
       case "/orca/approvals/decisions": {
         if (open().length === 0) {
           const made = Promise.withResolvers<void>();

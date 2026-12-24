@@ -18,8 +18,6 @@ import {
   layout,
   serverDocument,
   TOKEN,
-  TOKEN2,
-  UNKNOWN_TOKEN,
   writeConfig,
 } from "../support/harness.ts";
 
@@ -107,7 +105,8 @@ describe("server config", () => {
       { tokens: [{ label: "x", token: TOKEN }] },
       { tokens: [{ label: "x", sha256: TOKEN }] },
       { tokens: [credential("a", TOKEN), credential("b", TOKEN)] },
-      { tokens: [credential("a", TOKEN), credential("b", TOKEN2), credential("c", UNKNOWN_TOKEN)] },
+      { tokens: ["a", "b", "c", "d", "e"].map((label) => credential(label, TOKEN + label)) },
+      { tokens: [{ ...credential("a", TOKEN), access: "root" }] },
       // An agent token equal to a caller token, and a label used twice.
       { agents: [{ ...credential("agent-a", TOKEN), allow_from: ["127.0.0.1"] }] },
       { agents: [{ ...credential("primary", AGENT_TOKEN), allow_from: ["127.0.0.1"] }] },

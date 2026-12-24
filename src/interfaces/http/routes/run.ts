@@ -71,13 +71,15 @@ async function run(context: RequestContext, deps: RunRouteDeps): Promise<Respons
   try {
     const body = await readJson(context.request, bodySchema, MAX_BODY_BYTES);
     base = { ...base, argv: body.argv };
+    // Once more: the token can be gone by the time all of the body has arrived.
+    const caller = authenticate(context, deps.settings.current.tokens);
+    if (!caller) return responder.refuse(context, 401, ErrorCode.unauthorized);
     // orca calls can take minutes; do not let the idle timeout cut the response.
     context.keepOpen();
     const result = await deps.runCommand.execute({
       argv: body.argv,
       timeoutS: body.timeout_s ?? null,
-      requestedBy: credential.label,
-      access: credential.access,
+      caller,
     });
     switch (result.status) {
       case "finished":

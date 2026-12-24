@@ -2,10 +2,12 @@
  * What a person reads before deciding about a request. Whatever a command would do has to be in
  * it, so that nothing is approved unseen. The values are the caller's own words, unescaped.
  */
+import { isGrantable } from "../../domain/access.ts";
 import type { PendingApproval } from "../../domain/approval.ts";
 import { COMMANDS, type CommandKey, type CommandSpec } from "../../domain/argv/command-table.ts";
 import { splitFlag } from "../../domain/argv/flags.ts";
 import { validateArgv } from "../../domain/argv/validate-argv.ts";
+import type { Hold } from "../../domain/exposure.ts";
 import { revealed } from "../../shared/reveal.ts";
 
 export interface TextField {
@@ -67,7 +69,32 @@ const BOARD: Readonly<Record<string, string>> = {
   "--unread": "안 읽음으로 표시",
 };
 
-export function requestText(item: Pick<PendingApproval, "argv" | "place">): RequestText {
+/** Whoever has just read text from strangers may be passing on their instructions. */
+function warning({ argv, createdAt, read, grant }: Described): string {
+  const { key } = validateArgv(argv);
+  const only = grant === null && isGrantable(key) ? " 그래서 이번만 허용할 수 있습니다." : "";
+  if (!read) return `다른 사람의 글을 읽었는지 확인하지 못했습니다.${only}`;
+  if (read.hold) return `${HOLD[read.hold]}${only} 직접 시킨 일이 맞는지 확인하세요.`;
+  if (read.at === null) return "";
+  return `이 요청을 보내기 ${before(createdAt - read.at)} 다른 사람의 글을 읽었습니다.${only} 직접 시킨 일이 맞는지 확인하세요.`;
+}
+
+function before(ms: number): string {
+  const minutes = ms / 60_000;
+  if (minutes < 1) return "바로 전에";
+  if (minutes < 59.5) return `${Math.round(minutes)}분 전에`;
+  const hours = minutes / 60;
+  return hours < 47.5 ? `${Math.round(hours)}시간 전에` : `${Math.round(hours / 24)}일 전에`;
+}
+
+const HOLD: Readonly<Record<Hold, string>> = {
+  reading: "이 요청을 보낸 쪽이 지금 다른 사람의 글을 처리하고 있습니다.",
+  stopped: "이 요청을 보낸 쪽은 지금 멈춰 둔 상태입니다.",
+};
+
+type Described = Pick<PendingApproval, "argv" | "place" | "createdAt" | "read" | "grant">;
+
+export function requestText(item: Described): RequestText {
   const { key, target } = validateArgv(item.argv);
   const rest = givenFlags(key, item.argv);
   const fields: TextField[] = [];
@@ -84,6 +111,7 @@ export function requestText(item: Pick<PendingApproval, "argv" | "place">): Requ
   };
   const one = (flag: string) => take(flag)?.[0];
 
+  add("확인", warning(item));
   const worktree = one("--worktree");
   const repo = one("--repo");
   const where = item.place ?? ((worktree ?? repo) ? short(worktree ?? repo ?? "") : undefined);
@@ -109,20 +137,21 @@ export function requestText(item: Pick<PendingApproval, "argv" | "place">): Requ
     add("이름", one("--name") ?? "");
     add("에이전트", agentLine(one));
     const message = one("--prompt") ?? one("--text");
-    if (message !== undefined) {
-      const name = key === "terminal send" ? "입력할 글" : "보낼 글";
-      // The place and the name are above it; the agent, the options and the rest may follow.
-      const parts = inParts(revealed(message), MAX_FIELDS - fields.length - 2);
-      for (const [i, part] of parts.entries()) {
-        add(parts.length > 1 ? `${name} (${i + 1}/${parts.length})` : name, part);
-      }
-    }
     const options = Object.entries(OPTIONS).flatMap(([flag, say]) => {
       const value = one(flag);
       return value === undefined ? [] : [say(value)];
     });
     if (key === "terminal send" && message?.includes("\n")) {
       options.push("글 안의 줄바꿈마다 엔터가 눌립니다");
+    }
+    if (message !== undefined) {
+      const name = key === "terminal send" ? "입력할 글" : "보낼 글";
+      // It gets the fields that nothing else needs.
+      const after = Math.min(1, options.length) + Math.min(1, rest.size);
+      const parts = inParts(revealed(message), MAX_FIELDS - fields.length - after);
+      for (const [i, part] of parts.entries()) {
+        add(parts.length > 1 ? `${name} (${i + 1}/${parts.length})` : name, part);
+      }
     }
     add("실행 옵션", options.join("\n"));
   }

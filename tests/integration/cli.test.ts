@@ -6,6 +6,7 @@ import { findCredential } from "../../src/application/server/credentials.ts";
 import { loadServerConfig } from "../../src/infrastructure/config/server-config.ts";
 import { sha256Hex } from "../../src/shared/crypto.ts";
 import { WEBHOOK_TOKEN, WEBHOOK_URL } from "../support/fake-discord.ts";
+import { fakeRelay } from "../support/fake-relay.ts";
 import {
   agentDocument,
   BUN,
@@ -16,6 +17,7 @@ import {
   Harness,
   layout,
   serverDocument,
+  setPlaces,
   TOKEN,
   TOKEN2,
   until,
@@ -152,14 +154,20 @@ describe("CLI processes", () => {
     expect(fs.readFileSync(config, "utf8")).not.toContain(issued.stdout);
     expect(findCredential(issued.stdout, loadServerConfig(config).tokens)?.label).toBe("caller");
 
-    // Rotation: at most two at a time, and a label is never reused silently.
+    // At most four at a time, and a label is never reused silently.
     expect(issue("caller")).toMatchObject({ exitCode: 1, stdout: "" });
-    expect(issue("caller-2").exitCode).toBe(0);
-    expect(issue("caller-3")).toMatchObject({ exitCode: 1, stdout: "" });
+    for (const label of ["caller-2", "caller-3", "caller-4"]) {
+      expect(issue(label).exitCode).toBe(0);
+    }
+    expect(issue("caller-5")).toMatchObject({ exitCode: 1, stdout: "" });
     expect(runCli(["revoke-token", "caller", "--config", config]).exitCode).toBe(0);
     expect(runCli(["revoke-token", "caller", "--config", config]).exitCode).toBe(1);
     expect(findCredential(issued.stdout, loadServerConfig(config).tokens)).toBeUndefined();
-    expect(loadServerConfig(config).tokens.map((token) => token.label)).toEqual(["caller-2"]);
+    expect(loadServerConfig(config).tokens.map((token) => token.label)).toEqual([
+      "caller-2",
+      "caller-3",
+      "caller-4",
+    ]);
   });
 
   test("the webhook URL goes in through stdin, is never echoed and comes out again", () => {
@@ -335,16 +343,12 @@ describe("CLI processes", () => {
     expect(runCli(["remove-relay", "--config", config]).exitCode).toBe(1);
   });
 
-  test("approve --hour, grants, status and end-grant; a changed token loses its grant", async () => {
-    const asking = (label: string, token: string) => ({
-      ...credential(label, token),
-      access: "ask",
-    });
-    const h = await Harness.start({
-      server: { tokens: [asking("primary", TOKEN), asking("next", TOKEN2)] },
-    });
-    // This process serves the admin socket, so the CLI must not be spawned synchronously.
-    const cli = async (...args: string[]) => {
+  const asking = (label: string, token: string) => ({ ...credential(label, token), access: "ask" });
+  const create = ["worktree", "create", "--repo", "id:repo-1", "--name", "x"];
+
+  /** This process serves the admin socket, so the CLI must not be spawned synchronously. */
+  function talkingTo(h: Harness) {
+    return async (...args: string[]) => {
       const child = Bun.spawn([BUN, ENTRY, ...args, "--config", h.configFile], {
         stdout: "pipe",
         stderr: "pipe",
@@ -356,24 +360,73 @@ describe("CLI processes", () => {
       ]);
       return { stdout, stderr, exitCode };
     };
+  }
+
+  test("pending and approve --grant say what the caller had read", async () => {
+    const relay = fakeRelay();
+    const h = await Harness.start({
+      server: { relay: relay.settings, tokens: [asking("primary", TOKEN)] },
+    });
+    const cli = talkingTo(h);
     try {
-      const create = ["worktree", "create", "--repo", "id:repo-1", "--name", "x"];
+      await h.run(create);
+      expect((await cli("pending")).stdout).not.toContain("caution");
+      relay.memberTextAt = Date.now() - 120_000;
+      await h.run(create);
+      relay.memberTextAt = "?";
+      await h.run(create);
+      relay.hold = "reading";
+      relay.memberTextAt = null;
+      const last = (await h.run(create)).json.pending as string;
+      const working = "caution: it is working on text from others right now";
+      const listed = (await cli("pending")).stdout;
+      expect(listed).toContain("caution: it had read text from others 2 min before");
+      expect(listed).toContain("caution: nobody can tell whether it had read text from others");
+      expect(listed).toContain(working);
+      expect(listed).not.toContain("stopped");
+      relay.hold = "stopped";
+      await h.run(create);
+      expect((await cli("pending")).stdout).toContain("caution: somebody has stopped it for now");
+      relay.hold = "reading";
+      const approved = await cli("approve", last, "--grant");
+      expect(approved.exitCode).toBe(0);
+      expect(approved.stdout).toContain(working);
+      expect(approved.stdout).toContain("no grant was given to primary");
+    } finally {
+      await h.stop();
+      await relay.stop();
+    }
+  }, 30_000);
+
+  test("approve --grant, grants, status and end-grant; a changed token loses its grant", async () => {
+    const h = await Harness.start({
+      server: { tokens: [asking("primary", TOKEN), asking("next", TOKEN2)] },
+    });
+    setPlaces(h.l, { term_1: [`repo-1::${h.l.worktree}`] });
+    const cli = talkingTo(h);
+    try {
       const rm = ["worktree", "rm", "--worktree", `path:${h.l.worktree}`];
       const removal = (await h.run(rm)).json.pending as string;
-      const refused = await cli("approve", removal, "--hour");
+      const refused = await cli("approve", removal, "--grant");
       expect(refused.exitCode).toBe(2);
-      expect(refused.stderr).toContain("--hour does not apply to `worktree rm`");
+      expect(refused.stderr).toContain("--grant does not apply to `worktree rm`");
       expect(h.server.approvals.list().map((item) => item.id)).toEqual([removal]);
       expect((await cli("grants")).stdout).toContain("no grants");
 
       const grant = async () => {
         const id = (await h.run(create)).json.pending as string;
-        const approved = await cli("approve", id, "--hour");
+        const approved = await cli("approve", id, "--grant");
         expect(approved.stdout).toContain("primary  may act without asking for 60 min");
       };
       await grant();
       expect((await h.run(create)).status).toBe(200);
       expect((await cli("grants")).stdout).toContain("allowed from cli");
+      // That one still runs, but this approval gave none.
+      const type = ["terminal", "send", "--terminal=term_1", "--text=x"];
+      const typing = (await h.run(type)).json.pending as string;
+      expect((await cli("approve", typing, "--grant")).stdout).toContain(
+        "no grant was given to primary",
+      );
       const status = (await cli("status")).stdout;
       expect(status).toContain("primary (ask), acts without asking for 60 min");
       expect(status).toContain("next (ask)\n");

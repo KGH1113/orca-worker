@@ -17,8 +17,18 @@ export function dayLabel(at: string | number, now: number): string {
   return `${date.getMonth() + 1}월 ${date.getDate()}일`;
 }
 
-/** Seconds as "8:41" */
+/** "14:05", or "내일 14:05" when it is another day */
+export function until(at: string | number, now: number): string {
+  return new Date(at).toDateString() === new Date(now).toDateString()
+    ? clock(at)
+    : `내일 ${clock(at)}`;
+}
+
+/** Seconds as "8:41", from an hour on as "23시간 5분" */
 export function countdown(seconds: number): string {
+  if (seconds > 3600) {
+    return `${Math.floor(seconds / 3600)}시간 ${Math.floor((seconds % 3600) / 60)}분`;
+  }
   return `${Math.floor(seconds / 60)}:${two(seconds % 60)}`;
 }
 

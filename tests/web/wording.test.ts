@@ -7,9 +7,18 @@ import {
   type CommandSpec,
   isGated,
 } from "../../src/domain/argv/command-table.ts";
+import type { PendingView } from "../../src/interfaces/dashboard/contract.ts";
 import { flagsOf } from "../../web/lib/argv.ts";
 import { reveal, revealed } from "../../web/lib/hidden.ts";
-import { subjectParticle, type Wording, wordingFor } from "../../web/lib/wording.ts";
+import { countdown, until } from "../../web/lib/time.ts";
+import {
+  GRANTS,
+  readWarning,
+  subjectParticle,
+  type Wording,
+  wordingFor,
+} from "../../web/lib/wording.ts";
+import { pendingView, rm } from "./support.ts";
 
 const ACTING = (Object.keys(COMMANDS) as CommandKey[]).filter(
   (key) => !reads(key) && !isGated(key),
@@ -141,4 +150,51 @@ test("the particle after a name follows its last sound", () => {
     "가",
     "이",
   ]);
+});
+
+test("the second button and its time say how long a person's word lasts", () => {
+  expect(GRANTS.hour.button).toBe("1시간 허용");
+  expect(GRANTS.day).toMatchObject({ button: "계속 허용", means: expect.stringContaining("하루") });
+  expect([countdown(59), countdown(3600), countdown(83_100)]).toEqual([
+    "0:59",
+    "60:00",
+    "23시간 5분",
+  ]);
+  const noon = new Date(2026, 11, 24, 12).getTime();
+  expect(until(noon + 3_600_000, noon)).toBe("13:00");
+  expect(until(noon + 24 * 3_600_000, noon)).toBe("내일 12:00");
+});
+
+test("a card warns when the caller had just read text from others", () => {
+  const warn = (at: string | null, rest: Partial<PendingView> = {}) =>
+    readWarning(
+      pendingView("do-0001", {
+        argv: ["agent", "send", "--id=a", "--text=x"],
+        createdAt: "2026-12-24T12:00:00Z",
+        grant: "day",
+        read: { at, hold: null },
+        ...rest,
+      }),
+    );
+  expect(warn(null)).toBeNull();
+  expect(warn("2026-12-24T11:57:00Z")).toBe(
+    "이 요청을 보내기 3분 전에 다른 사람의 글을 읽었습니다. 직접 시킨 일이 맞는지 확인하세요.",
+  );
+  expect(warn("2026-12-24T12:00:01Z")).toContain("바로 전에");
+  expect(warn("2026-12-24T09:00:00Z")).toContain("3시간 전에");
+  expect(warn("2026-12-23T11:00:00Z")).toContain("25시간 전에");
+  expect(warn("2026-12-04T12:00:00Z")).toContain("20일 전에");
+  expect(warn(null, { read: undefined, grant: null })).toContain("확인하지 못했습니다");
+  const reading = { read: { at: null, hold: "reading" }, grant: null } as const;
+  expect(warn(null, reading)).toContain("지금 다른 사람의 글을 처리하고 있습니다.");
+  const stopped = { read: { at: null, hold: "stopped" }, grant: null } as const;
+  expect(warn(null, stopped)).toContain("지금 멈춰 둔 상태입니다.");
+
+  const only = "그래서 이번만 허용할 수 있습니다";
+  expect(warn(null, reading)).toContain(only);
+  expect(warn("2026-12-24T11:57:00Z", { grant: null })).toContain(only);
+  // These are asked about every time, whatever was read.
+  for (const argv of [rm("x"), ["terminal", "send", "--terminal=t", "--text=x"]]) {
+    expect(warn(null, { ...reading, argv })).not.toContain(only);
+  }
 });

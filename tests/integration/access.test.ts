@@ -1,11 +1,15 @@
 /** The permission gate as an attacker meets it: through POST /run, with the fake orca watching. */
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import * as net from "node:net";
 import type { ExposureCheck } from "../../src/application/ports/exposure.ts";
 import { ServerApp } from "../../src/bootstrap/server-app.ts";
 import type { Access } from "../../src/domain/access.ts";
 import { COMMANDS, type CommandKey } from "../../src/domain/argv/command-table.ts";
-import { MAX_PENDING_PER_TOKEN } from "../../src/domain/limits.ts";
+import { NEVER_EXPOSED } from "../../src/domain/exposure.ts";
+import { EXPOSURE_MS, MAX_PENDING_PER_TOKEN } from "../../src/domain/limits.ts";
 import { loadServerConfig } from "../../src/infrastructure/config/server-config.ts";
+import { timestamp } from "../../src/shared/time.ts";
+import { type FakeRelay, fakeRelay } from "../support/fake-relay.ts";
 import {
   cleanup,
   credential,
@@ -56,6 +60,7 @@ const TABLE: Record<CommandKey, [Kind, (l: Layout) => string[]]> = {
 const EXPECTED: Record<Access, Record<Kind, number>> = {
   read: { looks: 200, acts: 403, "always asks": 403 },
   ask: { looks: 200, acts: 202, "always asks": 202 },
+  trusted: { looks: 200, acts: 202, "always asks": 202 },
   full: { looks: 200, acts: 200, "always asks": 202 },
 };
 
@@ -114,7 +119,7 @@ test("the table lists every command", () => {
   expect(Object.keys(TABLE).sort()).toEqual(Object.keys(COMMANDS).sort());
 });
 
-describe.each(["read", "ask", "full"] as const)("a %s token", (access) => {
+describe.each(["read", "ask", "trusted", "full"] as const)("a %s token", (access) => {
   test("gets the expected answer to every command, and nothing that waits has run", async () => {
     const h = await start(access);
     try {
@@ -306,14 +311,14 @@ describe("the gate under pressure", () => {
   });
 
   test("a grant is over once the caller has read strangers' text", async () => {
-    const state: { read: number | null } = { read: null };
-    await restart(h, { lastRead: async () => state.read });
+    const state = { read: NEVER_EXPOSED };
+    await restart(h, { last: async () => state.read });
     await approve(h);
     expect((await h.run(send)).status).toBe(200);
-    state.read = Date.now() + 1;
+    state.read = { ...NEVER_EXPOSED, at: Date.now() };
     expect((await h.run(send)).status).toBe(202);
     expect((await h.run(["agent", "list", "--json"])).status).toBe(200);
-    state.read = null;
+    state.read = NEVER_EXPOSED;
     expect((await h.run(send)).status).toBe(202);
     expect(h.auditEntries()).toContainEqual(
       expect.objectContaining({ event: "grant_ended", detail: "read messages from others" }),
@@ -326,7 +331,7 @@ describe("the gate under pressure", () => {
     expect((await h.run(send)).status).toBe(200);
     const waiting = await h.run(type);
     expect(waiting.status).toBe(202);
-    expect(h.server.approvals.list().map(({ grantable }) => grantable)).toEqual([false]);
+    expect(h.server.approvals.list().map(({ grant }) => grant)).toEqual([null]);
     await h.server.approvals.approve(waiting.json.pending, "cli", { grant: true });
     expect((await h.run(type)).status).toBe(202);
   });
@@ -340,6 +345,61 @@ describe("the gate under pressure", () => {
       h.server.reload();
       return outcome;
     };
+    expect(await h.run(send)).toMatchObject({ status: 403, json: { error: "forbidden" } });
+    expect(h.server.approvals.size).toBe(0);
+  });
+
+  test("nor does one that is revoked before all of its request has arrived", async () => {
+    const [head, body] = ['{"argv":', `${JSON.stringify(send)}}`];
+    const socket = net.connect(h.server.port, "127.0.0.1");
+    const answer = new Promise<string>((resolve) => {
+      let text = "";
+      socket.on("data", (chunk) => {
+        text += chunk;
+        if (text.includes("\r\n\r\n")) resolve(text);
+      });
+    });
+    socket.write(
+      `POST /run HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Type: application/json\r\n` +
+        `Content-Length: ${head.length + body.length}\r\n\r\n${head}`,
+    );
+    await Bun.sleep(150);
+    // The new token of that name must not get what the old one asked for.
+    writeConfig(h.configFile, serverDocument(h.l, { tokens: [token("primary", TOKEN2, "ask")] }));
+    h.server.reload();
+    socket.write(body);
+    expect(await answer).toStartWith("HTTP/1.1 401");
+    socket.destroy();
+    expect(h.server.approvals.size).toBe(0);
+  });
+
+  test("nor does one that is revoked while its grant is looked up", async () => {
+    let gone = false;
+    await restart(h, {
+      last: async () => {
+        if (gone) {
+          const next = [token("primary", TOKEN2, "ask")];
+          writeConfig(h.configFile, serverDocument(h.l, { tokens: next }));
+          h.server.reload();
+        }
+        return NEVER_EXPOSED;
+      },
+    });
+    await approve(h);
+    gone = true;
+    expect(await h.run(send)).toMatchObject({ status: 403, json: { error: "forbidden" } });
+    expect(h.server.approvals.size).toBe(0);
+    expect(ran(h)).toEqual([send]);
+  });
+
+  test("nor does one that is revoked while it is asked what the caller has read", async () => {
+    await restart(h, {
+      last: async () => {
+        writeConfig(h.configFile, serverDocument(h.l, { tokens: [token("other", TOKEN2, "ask")] }));
+        h.server.reload();
+        return NEVER_EXPOSED;
+      },
+    });
     expect(await h.run(send)).toMatchObject({ status: 403, json: { error: "forbidden" } });
     expect(h.server.approvals.size).toBe(0);
   });
@@ -361,6 +421,196 @@ describe("the gate under pressure", () => {
     expect(h.server.approvals.size).toBe(0);
     expect((await h.run(send, {}, TOKEN2)).status).toBe(202);
     expect(ran(h).filter((argv) => argv[0] !== "status")).toEqual([]);
+  });
+
+  describe("two tokens of one caller", () => {
+    const tokens = [token("chat", TOKEN, "trusted"), token("discord", TOKEN2, "ask")];
+    let relay: FakeRelay;
+
+    const configure = (change: Record<string, unknown>) => {
+      writeConfig(h.configFile, serverDocument(h.l, { tokens, ...change }));
+      expect(h.server.reload().ok).toBe(true);
+    };
+    const offers = () => h.server.approvals.list().map((one) => [one.requestedBy, one.grant]);
+    const given = () => h.server.consent.list().map((one) => [one.label, one.length]);
+
+    // One for all of them: it has to be there until each server has stopped.
+    beforeAll(() => {
+      relay = fakeRelay();
+    });
+    afterAll(() => relay.stop());
+    beforeEach(() => {
+      Object.assign(relay, { memberTextAt: null, stoppedAt: null, hold: null });
+      configure({ relay: relay.settings });
+    });
+
+    test("one word is enough for the direct one, for hours, and the other keeps asking", async () => {
+      expect((await approve(h)).status).toBe("executed");
+      h.clockOffsetMs = 5 * 3_600_000;
+      expect((await h.run(send)).status).toBe(200);
+      expect((await h.run(send, {}, TOKEN2)).status).toBe(202);
+      h.clockOffsetMs = 24 * 3_600_000;
+      expect((await h.run(send)).status).toBe(202);
+    });
+
+    test("reading strangers' text locks both, and time does not unlock them", async () => {
+      await approve(h);
+      await approve(h, send, TOKEN2);
+      expect(given()).toEqual([
+        ["chat", "day"],
+        ["discord", "hour"],
+      ]);
+      relay.memberTextAt = Date.now();
+      for (const hours of [0, 12]) {
+        h.clockOffsetMs = hours * 3_600_000;
+        expect((await h.run(send)).status).toBe(202);
+        expect((await h.run(send, {}, TOKEN2)).status).toBe(202);
+      }
+      expect(given()).toEqual([]);
+    });
+
+    test("while strangers' text is being worked on, a word is good for one request", async () => {
+      relay.hold = "reading";
+      const waiting = [await h.run(send), await h.run(send, {}, TOKEN2)];
+      expect(offers()).toEqual([
+        ["chat", null],
+        ["discord", null],
+      ]);
+      for (const { json } of waiting) {
+        const decided = await h.server.approvals.approve(json.pending, "discord", { grant: true });
+        expect(decided.status).toBe("executed");
+      }
+      // However the work on it ends.
+      relay.hold = null;
+      expect(given()).toEqual([]);
+      expect((await h.run(send)).status).toBe(202);
+    });
+
+    test("a stop ends a grant for good, even one that nobody noticed while it lasted", async () => {
+      await approve(h);
+      relay.stoppedAt = Date.now();
+      expect((await h.run(send)).status).toBe(202);
+      expect(given()).toEqual([]);
+      expect(h.auditEntries()).toContainEqual(
+        expect.objectContaining({ event: "grant_ended", detail: "stopped" }),
+      );
+    });
+
+    test("the person is told what was read, and their word counts at once", async () => {
+      const at = Date.now() - 180_000;
+      relay.memberTextAt = at;
+      const { pending } = (await h.run(send)).json;
+      expect(h.server.approvals.list()).toMatchObject([
+        { id: pending, grant: "day", read: { at: timestamp(at), hold: null } },
+      ]);
+      const decided = await h.server.approvals.approve(pending, "discord", { grant: true });
+      expect(decided).toMatchObject({ status: "executed", granted: true });
+      expect((await h.run(send)).status).toBe(200);
+      const once = await approve(h, send, TOKEN2, false);
+      expect(once.status === "executed" && once.granted).toBeUndefined();
+    });
+
+    test("a word does not cover what the person was not told about", async () => {
+      const { pending } = (await h.run(send)).json;
+      expect(offers()).toEqual([["chat", "day"]]);
+      relay.memberTextAt = Date.now();
+      const decided = await h.server.approvals.approve(pending, "discord", { grant: true });
+      expect(decided).toMatchObject({ status: "executed", granted: false });
+      expect(given()).toEqual([]);
+      expect((await h.run(send)).status).toBe(202);
+    });
+
+    test("text read while the approved command still runs counts against the word", async () => {
+      h.behave({ commands: { "agent send": { sleep: 0.4 } } });
+      const { pending } = (await h.run(send)).json;
+      const running = h.server.approvals.approve(pending, "discord", { grant: true });
+      await until(() => ran(h).length === 1, 3000, "the command");
+      relay.memberTextAt = Date.now();
+      expect((await running).status).toBe("executed");
+      expect(given()).toEqual([]);
+      expect((await h.run(send)).status).toBe(202);
+    });
+
+    test("the token for strangers' requests gets no hour while their text is fresh", async () => {
+      relay.memberTextAt = Date.now();
+      const offered = async () => {
+        await Promise.all([h.run(send), h.run(send, {}, TOKEN2)]);
+        return Object.fromEntries(offers());
+      };
+      expect(await offered()).toEqual({ chat: "day", discord: null });
+      h.clockOffsetMs = EXPOSURE_MS;
+      expect(await offered()).toEqual({ chat: "day", discord: "hour" });
+    });
+
+    test("when nobody can tell what was read, every request waits for its own word", async () => {
+      await approve(h);
+      relay.memberTextAt = "?";
+      const { pending } = (await h.run(send)).json;
+      expect(offers()).toEqual([["chat", null]]);
+      expect(h.server.approvals.list()[0]?.read).toBeUndefined();
+      await h.server.approvals.approve(pending, "discord", { grant: true });
+      expect((await h.run(send)).status).toBe(202);
+      // It is known again, and nothing was read: the word from before still stands.
+      relay.memberTextAt = null;
+      expect((await h.run(send)).status).toBe(200);
+    });
+
+    test("removals and typing into a terminal are asked about even then", async () => {
+      await approve(h);
+      for (const key of ["terminal send", "worktree rm"] as const) {
+        expect((await h.run(argvOf(key, h.l))).status).toBe(202);
+      }
+      expect(offers()).toEqual([
+        ["chat", null],
+        ["chat", null],
+      ]);
+    });
+
+    test("without a relay nobody notices what is read, so a word lasts an hour", async () => {
+      const help = async () => (await h.run(["help"])).json.stdout;
+      expect(await help()).toContain("for up to 24 h. Reading text from strangers ends that.");
+      configure({});
+      expect(await help()).toContain("for up to 1 h.\n");
+      await approve(h);
+      expect(given()).toEqual([["chat", "hour"]]);
+    });
+
+    test("with another relay, or none, every word from before is void", async () => {
+      const other = fakeRelay();
+      for (const change of [undefined, other.settings]) {
+        configure({ relay: relay.settings });
+        const [early, late] = [(await h.run(send)).json.pending, (await h.run(send)).json.pending];
+        await approve(h);
+        expect(given()).toEqual([["chat", "day"]]);
+
+        h.behave({ commands: { "agent send": { sleep: 0.4 } } });
+        h.resetOrcaCalls();
+        const running = h.server.approvals.approve(early, "discord", { grant: true });
+        await until(() => ran(h).length === 1, 3000, "the command");
+        configure({ relay: change });
+        expect((await running).status).toBe("executed");
+        const decided = await h.server.approvals.approve(late, "discord", { grant: true });
+        expect(decided.status).toBe("executed");
+        expect(given()).toEqual([]);
+        h.behave({});
+      }
+      await other.stop();
+    });
+
+    test("a person who ended a grant can give the next one, also on an older request", async () => {
+      const older = (await h.run(send)).json.pending;
+      await approve(h);
+      h.server.consent.end("chat", "dashboard");
+      await h.server.approvals.approve(older, "dashboard", { grant: true });
+      expect(given()).toEqual([["chat", "day"]]);
+    });
+
+    test("taking the trust away ends the grant", async () => {
+      await approve(h);
+      const lowered = [token("chat", TOKEN, "ask"), token("discord", TOKEN2, "ask")];
+      configure({ tokens: lowered, relay: relay.settings });
+      expect((await h.run(send)).status).toBe(202);
+    });
   });
 
   test("a carriage return or an escape in a text is refused, a line break is not", async () => {

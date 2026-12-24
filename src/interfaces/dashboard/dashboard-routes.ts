@@ -28,7 +28,7 @@ const MAX_OUTPUT_CHARS = 4000;
 
 const loginSchema = z.strictObject({ passphrase: z.string().max(1024) });
 const idSchema = z.strictObject({ id: z.string().regex(PENDING_ID_PATTERN) });
-/** `grant`: this token may act for an hour without asking again. */
+/** `grant`: this token may go on without asking, as far as the request offers it. */
 const approveSchema = idSchema.extend({ grant: z.boolean().optional() });
 const grantSchema = z.strictObject({ label: z.string().max(32) });
 

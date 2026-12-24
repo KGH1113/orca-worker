@@ -2,7 +2,14 @@ import { memo, useEffect, useId, useMemo, useRef } from "react";
 import { revealed } from "../lib/hidden.ts";
 import { clock } from "../lib/time.ts";
 import { moving } from "../lib/view-transition.ts";
-import { explain, subjectParticle, type Wording, wordingFor } from "../lib/wording.ts";
+import {
+  explain,
+  GRANTS,
+  readWarning,
+  subjectParticle,
+  type Wording,
+  wordingFor,
+} from "../lib/wording.ts";
 import { useExpired } from "../state/countdown.ts";
 import {
   type ApprovalRequest,
@@ -31,7 +38,7 @@ interface RequestCardProps {
   readonly prompt: string | undefined;
   /** Another request waits, so nothing on the page may move on its own. */
   readonly othersWait: boolean;
-  /** `grant`: the requester may also act for an hour without asking. */
+  /** `grant`: the requester may also go on without asking, as far as `GRANTS` says. */
   readonly onDecide: (request: ApprovalRequest, kind: Decision, grant?: boolean) => void;
   readonly onDismiss: (request: ApprovalRequest) => void;
 }
@@ -58,6 +65,9 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
     return () => clearTimeout(timer);
   }, [request, othersWait, onDismiss]);
 
+  const grant = request.grant && GRANTS[request.grant];
+  const warning = readWarning(request);
+
   return (
     <article
       ref={card}
@@ -81,6 +91,7 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
         </span>
       </h3>
       {wording.summary && <p className="summary">{wording.summary}</p>}
+      {waiting && warning && <p className="warning">{warning}</p>}
       {wording.removes && prompt && (
         <p className="prompt">
           <Said>{prompt}</Said>
@@ -131,14 +142,14 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
             <button type="button" disabled={expired} onClick={() => decide("deny")}>
               거부
             </button>
-            {request.grantable && (
+            {grant && (
               <button
                 type="button"
                 disabled={expired || obstacle !== null}
                 aria-describedby={grantNote}
                 onClick={() => decide("approve", true)}
               >
-                1시간 허용
+                {grant.button}
               </button>
             )}
             <button
@@ -161,11 +172,10 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
           </>
         )}
       </footer>
-      {waiting && request.grantable && (
+      {waiting && grant && (
         <p className="note" id={grantNote}>
-          1시간 허용: <Said>{request.requestedBy}</Said>
-          {subjectParticle(request.requestedBy)} 한 시간 동안 묻지 않고 실행합니다. 삭제와 터미널
-          입력은 계속 묻습니다.
+          {grant.button}: <Said>{request.requestedBy}</Said>
+          {subjectParticle(request.requestedBy)} {grant.means} 삭제와 터미널 입력은 언제나 묻습니다.
         </p>
       )}
     </article>
@@ -236,6 +246,9 @@ function hintFor(request: ApprovalRequest, obstacle: Obstacle): string {
   const { outcome, failedAttempt } = request;
   if (outcome?.kind === "uncertain") {
     return "실행 중에 연결이 끊겼습니다. Orca에서 직접 확인하세요.";
+  }
+  if (request.onlyOnce) {
+    return "이번 한 번만 허용했습니다. 요청한 뒤에 상황이 바뀌어서 다음 명령은 다시 묻습니다.";
   }
   if (!isWaiting(request)) return "";
   if (obstacle === "server") return "서버에 다시 연결되면 승인할 수 있습니다.";

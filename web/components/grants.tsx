@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import { clock, countdown } from "../lib/time.ts";
+import { countdown, until } from "../lib/time.ts";
 import { subjectParticle } from "../lib/wording.ts";
 import { useExpired, useSecondsLeft } from "../state/countdown.ts";
 import type { RunningGrant } from "../state/grants.ts";
@@ -18,7 +18,9 @@ export const Grants = memo(function Grants(props: { grants: readonly RunningGran
         ))}
       </ul>
       <p className="note">
-        Discord 멤버의 메시지를 읽으면 끝나고 다시 묻습니다. 삭제와 터미널 입력은 언제나 묻습니다.
+        {props.grants.some(({ length }) => length === "day") &&
+          "다른 사람의 글을 읽으면 끝나고 다시 묻습니다. "}
+        삭제와 터미널 입력은 언제나 묻습니다.
       </p>
     </section>
   );
@@ -49,7 +51,7 @@ function Grant({ grant, onEnd }: { grant: RunningGrant; onEnd: End }) {
     <li ref={item} tabIndex={-1}>
       <p>
         <Said>{label}</Said>
-        {subjectParticle(label)} {clock(expiresAt)}까지 묻지 않고 실행할 수 있습니다
+        {subjectParticle(label)} {until(expiresAt, Date.now())}까지 묻지 않고 실행할 수 있습니다
         <Left deadline={deadline} />
       </p>
       <button type="button" disabled={state === "ending"} onClick={end}>

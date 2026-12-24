@@ -19,12 +19,12 @@ function subscribe(listener: () => void): () => void {
 
 /** Re-renders the caller only when the number changes. */
 export function useSecondsLeft(deadline: number): number {
-  return useSyncExternalStore(subscribe, () =>
-    Math.max(0, Math.ceil((deadline - performance.now()) / 1000)),
-  );
+  const left = () => Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+  return useSyncExternalStore(subscribe, left, left);
 }
 
 /** Re-renders the caller only once, when the deadline passes. */
 export function useExpired(deadline: number): boolean {
-  return useSyncExternalStore(subscribe, () => deadline <= performance.now());
+  const passed = () => deadline <= performance.now();
+  return useSyncExternalStore(subscribe, passed, passed);
 }

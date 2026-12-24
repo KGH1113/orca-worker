@@ -18,14 +18,20 @@ export interface AgentCredential extends Credential {
   readonly allowFrom: readonly string[];
 }
 
+/** Whether exactly this token is among them, with the same label and rights. */
+export function isAmong(caller: CallerCredential, tokens: readonly CallerCredential[]): boolean {
+  return tokens.some(
+    ({ label, access, digest }) =>
+      label === caller.label && access === caller.access && digest.equals(caller.digest),
+  );
+}
+
 /** Labels whose token is gone, was replaced or may do something else than before. */
 export function changedCallers(
   before: readonly CallerCredential[],
   after: readonly CallerCredential[],
 ): string[] {
-  const same = (a: CallerCredential, b: CallerCredential) =>
-    a.label === b.label && a.access === b.access && a.digest.equals(b.digest);
-  return before.filter((old) => !after.some((next) => same(old, next))).map(({ label }) => label);
+  return before.filter((old) => !isAmong(old, after)).map(({ label }) => label);
 }
 
 /** The credential matching `presented`, in constant time: every entry is compared. */

@@ -144,14 +144,14 @@ function describe(entry: Activity): Text {
     case "granted":
       return {
         action: "grant",
-        note: `${entry.tokenLabel ?? ""} 1시간 동안 묻지 않고 실행`.trim(),
+        note: `${entry.tokenLabel ?? ""} ${outcome === "day" ? "길어도 하루" : "1시간"} 동안 묻지 않고 실행`.trim(),
         ending: quiet(APPROVERS[actor ?? ""] ?? ""),
       };
     case "grant_ended":
       return {
         action: "ungrant",
         note: `${entry.tokenLabel ?? ""} 묻지 않고 실행하기를 끝냄`.trim(),
-        ending: quiet(APPROVERS[actor ?? ""] ?? ""),
+        ending: quiet(APPROVERS[actor ?? ""] ?? (outcome === "stopped" ? "멈춤" : "다른 글 읽음")),
       };
     case "rejected":
       return { ...text, note: reason, ending: BLOCKED };

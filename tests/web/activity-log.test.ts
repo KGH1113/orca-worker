@@ -91,14 +91,20 @@ describe("log", () => {
     const argv = ["agent", "send", "--id", "1", "--text", "계속"];
     const lines = linesOf([
       event("granted", { actor: "dashboard" }),
+      event("granted", { actor: "discord", tokenLabel: "chat", outcome: "day" }),
       event("grant_ended", { actor: "discord" }),
+      event("grant_ended", { tokenLabel: "chat", outcome: "read messages from others" }),
+      event("grant_ended", { tokenLabel: "arlo", outcome: "stopped" }),
       event("approve", { argv, pending: "do-1", actor: "discord", exit: 0 }),
       event("denied", { argv, pending: "do-2", actor: "discord" }),
       event("approve", { argv, pending: "do-3", actor: "dashboard", exit: 0 }),
     ]);
     expect(lines).toMatchObject([
       { action: "grant", note: "1시간 동안 묻지 않고 실행", ending: { text: "대시보드" } },
+      { action: "grant", note: "chat 길어도 하루 동안 묻지 않고 실행" },
       { action: "ungrant", ending: { text: "Discord" } },
+      { action: "ungrant", ending: { text: "다른 글 읽음" } },
+      { action: "ungrant", ending: { text: "멈춤" } },
       { action: "input", note: "계속", ending: { text: "Discord 승인", tone: "person" } },
       { action: "input", ending: { text: "Discord 거부", tone: "person" } },
       { action: "input", ending: { text: "승인" } },

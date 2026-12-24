@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { ApprovalEnding } from "../../src/application/ports/approval-notifier.ts";
 import type { NotifySettings } from "../../src/application/server/settings.ts";
 import type { PendingApproval } from "../../src/domain/approval.ts";
+import { NEVER_EXPOSED } from "../../src/domain/exposure.ts";
 import { LineLogger } from "../../src/infrastructure/logging/line-logger.ts";
 import { SecretRedactor } from "../../src/infrastructure/logging/secret-redactor.ts";
 import {
@@ -23,6 +24,9 @@ function request(id: string, ...flags: string[]): PendingApproval {
     id,
     argv: ["worktree", "rm", "--worktree", `path:/home/me/orca/workspaces/shop/${id}`, ...flags],
     place: null,
+    read: NEVER_EXPOSED,
+    grant: null,
+    epoch: 0,
     requestedBy: "assistant",
     requestedTimeoutS: null,
     createdAt: START,

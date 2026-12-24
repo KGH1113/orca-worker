@@ -4,7 +4,7 @@ import { COMMANDS, type CommandSpec } from "../../src/domain/argv/command-table.
 import { helpText } from "../../src/domain/argv/help.ts";
 import { RejectedError } from "../../src/domain/errors.ts";
 
-const LIMITS = { defaultS: 60, maxS: 90 };
+const LIMITS = { defaultS: 60, maxS: 90, watched: true };
 const help = (...words: string[]) => helpText(words, LIMITS, "full");
 const helpFor = (access: Access, ...words: string[]) => helpText(words, LIMITS, access);
 const ACTING = "worktree create, worktree set, worktree rm, terminal send, terminal close";
@@ -49,7 +49,14 @@ test("one command or a whole verb can be asked for, in one word or several", () 
 test("a token that has to ask learns which commands wait, and not to send them again", () => {
   const text = helpFor("ask");
   expect(text).toContain(`This token has to ask: ${ACTING}, agent launch, agent send answer 202`);
-  expect(text).toContain("A person may allow all but worktree rm for 60 minutes");
+  expect(text).toContain("A person may allow all but worktree rm, terminal send for up to 1 h.");
+  expect(helpFor("trusted")).toContain(
+    "all but worktree rm, terminal send for up to 24 h. Reading",
+  );
+  // Nobody tells this server what was read, so it neither offers a day nor promises an end.
+  const unwatched = helpText([], { ...LIMITS, watched: false }, "trusted");
+  expect(unwatched).toContain("for up to 1 h.\n");
+  expect(unwatched).not.toContain("strangers");
   expect(text).toContain("After a 202, do not send it again");
   expect(help()).toContain("After a 202, do not send it again");
   expect(help()).not.toContain("has to ask");
@@ -57,7 +64,10 @@ test("a token that has to ask learns which commands wait, and not to send them a
   expect(helpFor("ask", "agent", "send")).toContain("Answered with 202");
   expect(helpFor("ask", "agent", "send")).toContain("unless a person has allowed this token");
   expect(helpFor("ask", "worktree", "rm")).toContain("Answered with 202");
-  expect(helpFor("ask", "worktree", "rm")).not.toContain("unless a person");
+  for (const always of ["worktree rm", "terminal send"]) {
+    expect(helpFor("trusted", always)).toContain("Answered with 202");
+    expect(helpFor("trusted", always)).not.toContain("unless a person");
+  }
   expect(helpFor("ask", "agent", "list")).not.toContain("202");
   expect(help("agent", "send")).not.toContain("202");
 });

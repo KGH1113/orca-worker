@@ -7,9 +7,8 @@ import type { ExposureCheck } from "../../application/ports/exposure.ts";
 import type { Logger } from "../../application/ports/logger.ts";
 import type { ApprovalDesk } from "../../application/server/approval-service.ts";
 import type { RelaySettings } from "../../application/server/settings.ts";
-import { isGrantable } from "../../domain/access.ts";
 import { PENDING_ID_PATTERN, type PendingApproval } from "../../domain/approval.ts";
-import { validateArgv } from "../../domain/argv/validate-argv.ts";
+import { type Exposure, HOLDS, type Hold, NEVER_EXPOSED } from "../../domain/exposure.ts";
 import { PENDING_TTL_S } from "../../domain/limits.ts";
 import { errorKind } from "../../shared/failure.ts";
 import { isRecord } from "../../shared/json.ts";
@@ -60,6 +59,8 @@ interface Decision extends Name {
 interface Ended extends Name {
   readonly outcome: ApprovalEnding["kind"];
   readonly by: string | null;
+  /** Whether the token may go on, when the person wanted that. */
+  readonly granted?: boolean;
 }
 
 interface Waiting {
@@ -90,6 +91,8 @@ export class RelayLink implements ApprovalNotifier, ExposureCheck {
   private readonly halt = new AbortController();
   private desk: ApprovalDesk | undefined;
   private polling: AbortController | undefined;
+  /** Whether the last question about what was read got an answer, so that an outage is logged once. */
+  private tells = true;
   private stopping = false;
 
   constructor(private readonly deps: RelayLinkDeps) {
@@ -144,22 +147,30 @@ export class RelayLink implements ApprovalNotifier, ExposureCheck {
       expires_at: item.expiresAt,
       outcome: ending.kind,
       by: "approver" in ending ? ending.approver : null,
+      ...("granted" in ending && ending.granted !== undefined ? { granted: ending.granted } : {}),
     };
     this.endings.set(key, { ...body, forgetAt: now + PENDING_TTL_S * 1000 });
     this.report(body, entry?.posted);
   }
 
-  async lastRead(): Promise<number | null | undefined> {
+  async last(): Promise<Exposure | undefined> {
     const settings = this.deps.settings();
     // Without a relay there are no strangers' messages to read.
-    if (!settings) return null;
+    if (!settings) return NEVER_EXPOSED;
     const answer = await this.send(settings, "/orca/exposure", {
       signal: AbortSignal.timeout(this.timings.exposureMs),
     });
-    const at = answer.ok && isRecord(answer.body) ? answer.body.member_text_at : undefined;
-    if (at === null || (typeof at === "number" && Number.isFinite(at))) return at;
-    const reason = answer.ok ? "unexpected answer" : answer.reason;
-    this.deps.logger.warn(`relay: cannot tell what the caller has read: ${reason}`);
+    const body = answer.ok && isRecord(answer.body) ? answer.body : {};
+    const { member_text_at: at, stopped_at: stoppedAt, hold } = body;
+    if (isTimeOrNever(at) && isTimeOrNever(stoppedAt) && (hold === null || isHold(hold))) {
+      this.tells = true;
+      return { at, stoppedAt, hold };
+    }
+    if (this.tells) {
+      const reason = answer.ok ? "unexpected answer" : answer.reason;
+      this.deps.logger.warn(`relay: cannot tell what the caller has read: ${reason}`);
+    }
+    this.tells = false;
     return undefined;
   }
 
@@ -356,9 +367,18 @@ function payload(item: PendingApproval): object {
     title,
     fields,
     expires_at: item.expiresAt,
-    can_grant: isGrantable(validateArgv(item.argv).key),
+    can_grant: item.grant !== null,
+    ...(item.grant === "day" ? { grant_length: item.grant } : {}),
     complete,
   };
+}
+
+function isTimeOrNever(value: unknown): value is number | null {
+  return value === null || Number.isSafeInteger(value);
+}
+
+function isHold(value: unknown): value is Hold {
+  return HOLDS.includes(value as Hold);
 }
 
 function isDecision(value: unknown): value is Decision {

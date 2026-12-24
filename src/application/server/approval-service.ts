@@ -1,14 +1,16 @@
-import { isGrantable, reads } from "../../domain/access.ts";
+import { type Access, type GrantLength, isGrantable, reads } from "../../domain/access.ts";
 import {
   ApprovalQueue,
   type ApproveOptions,
   type Approver,
   type PendingApproval,
 } from "../../domain/approval.ts";
-import { isGated } from "../../domain/argv/command-table.ts";
+import { type CommandKey, isGated } from "../../domain/argv/command-table.ts";
 import { validateArgv } from "../../domain/argv/validate-argv.ts";
 import { ErrorCode, RejectedError } from "../../domain/errors.ts";
+import type { Exposure, Hold } from "../../domain/exposure.ts";
 import { certainlyNotRun, type JobOutcome, type RunReport, verdictOf } from "../../domain/job.ts";
+import { EXPOSURE_MS } from "../../domain/limits.ts";
 import { randomHex } from "../../shared/crypto.ts";
 import { clip } from "../../shared/text.ts";
 import { timestamp } from "../../shared/time.ts";
@@ -16,8 +18,10 @@ import type { JobDispatcher } from "../ports/agent-link.ts";
 import type { ApprovalEnding, ApprovalNotifier } from "../ports/approval-notifier.ts";
 import type { AuditTrail } from "../ports/audit.ts";
 import type { Clock } from "../ports/clock.ts";
+import type { ExposureCheck } from "../ports/exposure.ts";
 import type { Logger } from "../ports/logger.ts";
 import type { Consent } from "./consent.ts";
+import { type CallerCredential, isAmong } from "./credentials.ts";
 import { effectiveTimeout, type SettingsSource } from "./settings.ts";
 
 /** A pending approval as shown to humans (CLI, admin socket, dashboard). */
@@ -25,8 +29,10 @@ export interface PendingView {
   readonly id: string;
   readonly argv: readonly string[];
   readonly place: string | null;
-  /** Whether the person may also allow this token to act for an hour. */
-  readonly grantable: boolean;
+  /** What the person may allow beyond this one request, if anything. */
+  readonly grant: GrantLength | null;
+  /** What the caller had read from strangers by then. Left out when nobody could tell. */
+  readonly read?: { readonly at: string | null; readonly hold: Hold | null };
   readonly requestedBy: string;
   readonly createdAt: string;
   readonly expiresAt: string;
@@ -41,9 +47,9 @@ export type RequestResult =
 
 export type ApprovalResult =
   /** orca ran (its exit code may still be non-zero). */
-  | { status: "executed"; id: string; argv: readonly string[]; body: RunReport }
+  | ({ status: "executed"; id: string; argv: readonly string[]; body: RunReport } & WiderWord)
   /** The connection dropped mid-run; orca may have run. */
-  | { status: "unknown"; id: string; argv: readonly string[] }
+  | ({ status: "unknown"; id: string; argv: readonly string[] } & WiderWord)
   /** Nothing ran. `kept` means the item is still pending and can be approved again. */
   | {
       status: "not_executed";
@@ -53,6 +59,11 @@ export type ApprovalResult =
       detail?: string;
       kept: boolean;
     };
+
+interface WiderWord {
+  /** Whether the token may go on without asking. Only there when that was offered and wanted. */
+  granted?: boolean;
+}
 
 export type DenyResult =
   | { status: "denied"; id: string; argv: readonly string[] }
@@ -72,7 +83,8 @@ interface ApprovalServiceDeps {
   readonly audit: AuditTrail;
   readonly logger: Logger;
   readonly notifier: ApprovalNotifier;
-  readonly consent: Pick<Consent, "give" | "revision">;
+  readonly consent: Pick<Consent, "epoch" | "give" | "revision">;
+  readonly exposure: ExposureCheck;
   /** Called whenever the list of pending items changed. */
   readonly changed: () => void;
 }
@@ -103,18 +115,22 @@ export class ApprovalService implements ApprovalDesk {
    */
   async request(
     argv: readonly string[],
-    requestedBy: string,
+    caller: CallerCredential,
     requestedTimeoutS: number | null,
   ): Promise<RequestResult> {
+    const { label: requestedBy } = caller;
     if (this.queue.fullFor(requestedBy)) return { status: "full" };
-    const before = this.changes.get(requestedBy);
     const outcome = await this.deps.jobs.dispatch({
       mode: "check",
       argv,
       timeoutS: this.timeoutFor(requestedTimeoutS),
     });
     if (outcome.kind !== "checked") return { status: "refused", outcome };
-    if (this.changes.get(requestedBy) !== before) {
+    // After the check, which can take a while: the person should hear the latest.
+    const { epoch } = this.deps.consent;
+    const read = await this.deps.exposure.last();
+    // Whoever has its name now did not ask for this.
+    if (!isAmong(caller, this.deps.settings.current.tokens)) {
       const detail = "the token was revoked or changed";
       return {
         status: "refused",
@@ -123,7 +139,16 @@ export class ApprovalService implements ApprovalDesk {
     }
     if (this.queue.fullFor(requestedBy)) return { status: "full" };
     const place = outcome.place ?? null;
-    const item = this.queue.add({ argv, place, requestedBy, requestedTimeoutS });
+    const grant = this.offer(caller.access, validateArgv(argv).key, read);
+    const item = this.queue.add({
+      argv,
+      place,
+      read,
+      grant,
+      epoch,
+      requestedBy,
+      requestedTimeoutS,
+    });
     this.deps.changed();
     this.deps.notifier.waiting(item);
     return { status: "pending", id: item.id };
@@ -167,16 +192,16 @@ export class ApprovalService implements ApprovalDesk {
     // Nobody should approve once more what a token asked for that is gone by now.
     const same = this.changes.get(item.requestedBy) === before;
     const kept = certainlyNotRun(outcome) && same && this.queue.restore(item);
-    // A request that did not run yet, or turned out to be forbidden, is no reason to trust the next.
-    const refused = outcome.kind === "rejected" || outcome.kind === "bad_request";
-    if (grant && !kept && !refused && isGrantable(validateArgv(item.argv).key)) {
-      // It may have been taken back, or the token replaced, while the command was running.
-      this.deps.consent.give(item.requestedBy, approver, revision);
-    }
+    // Something that did not run is no reason to trust what comes next.
+    const ran = outcome.kind === "ran" || outcome.kind === "timeout" || outcome.kind === "lost";
+    const granted =
+      grant && item.grant && !kept
+        ? ran && (await this.allowMore(item, approver, revision))
+        : undefined;
     if (kept) this.deps.changed();
-    else this.deps.notifier.ended(item, endingOf(outcome, approver));
+    else this.deps.notifier.ended(item, endingOf(outcome, approver, granted));
     this.recordOutcome(item, approver, outcome);
-    return toResult(item, outcome, kept);
+    return toResult(item, outcome, kept, granted);
   }
 
   deny(id: string, approver: Approver): DenyResult {
@@ -225,12 +250,40 @@ export class ApprovalService implements ApprovalDesk {
       id: item.id,
       argv: item.argv,
       place: item.place,
-      grantable: isGrantable(validateArgv(item.argv).key),
+      grant: item.grant,
+      read: item.read && {
+        at: item.read.at === null ? null : timestamp(item.read.at),
+        hold: item.read.hold,
+      },
       requestedBy: item.requestedBy,
       createdAt: timestamp(item.createdAt),
       expiresAt: timestamp(item.expiresAt),
       expiresIn: Math.ceil((item.expiresAt - now) / 1000),
     }));
+  }
+
+  /** Lets the token go on as the person was shown, unless that no longer holds. */
+  private async allowMore(
+    { requestedBy: label, read: known, grant: length, epoch }: PendingApproval,
+    givenBy: Approver,
+    revision: string,
+  ): Promise<boolean> {
+    if (!length || !known || epoch !== this.deps.consent.epoch) return false;
+    return this.deps.consent.give({ label, givenBy, length, known }, revision);
+  }
+
+  /** What the second button may offer. It is only there when pressing it has an effect. */
+  private offer(
+    access: Access,
+    command: CommandKey,
+    read: Exposure | undefined,
+  ): GrantLength | null {
+    if (!isGrantable(command) || !read || read.hold) return null;
+    // Without a relay nobody notices what the caller reads, so an hour is the most there is.
+    if (access === "trusted" && this.deps.settings.current.relay) return "day";
+    // A caller that is there for strangers' requests gets no hour while their text is fresh.
+    const fresh = read.at !== null && this.deps.now() - read.at < EXPOSURE_MS;
+    return fresh ? null : "hour";
   }
 
   private timeoutFor(requestedS: number | null): number {
@@ -269,11 +322,13 @@ function revalidate(item: PendingApproval): RejectedError | undefined {
   }
 }
 
-function endingOf(outcome: JobOutcome, approver: Approver): ApprovalEnding {
-  if (outcome.kind === "lost" || outcome.kind === "timeout") return { kind: "unclear", approver };
+function endingOf(outcome: JobOutcome, approver: Approver, granted?: boolean): ApprovalEnding {
+  if (outcome.kind === "lost" || outcome.kind === "timeout") {
+    return { kind: "unclear", approver, granted };
+  }
   const { report } = verdictOf(outcome);
   if (!report) return { kind: "refused", approver };
-  return { kind: report.ok ? "done" : "failed", approver };
+  return { kind: report.ok ? "done" : "failed", approver, granted };
 }
 
 function notExecuted(
@@ -284,10 +339,16 @@ function notExecuted(
   return { status: "not_executed", id: item.id, argv: item.argv, ...failure, kept };
 }
 
-function toResult(item: PendingApproval, outcome: JobOutcome, kept: boolean): ApprovalResult {
-  if (outcome.kind === "lost") return { status: "unknown", id: item.id, argv: item.argv };
+function toResult(
+  item: PendingApproval,
+  outcome: JobOutcome,
+  kept: boolean,
+  granted?: boolean,
+): ApprovalResult {
+  const { id, argv } = item;
+  if (outcome.kind === "lost") return { status: "unknown", id, argv, granted };
   const { report, failure } = verdictOf(outcome);
   return report
-    ? { status: "executed", id: item.id, argv: item.argv, body: report }
+    ? { status: "executed", id, argv, body: report, granted }
     : notExecuted(item, failure, kept);
 }

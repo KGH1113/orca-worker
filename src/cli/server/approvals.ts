@@ -1,5 +1,5 @@
 /** Commands that talk to the running server through its admin socket. */
-import type { ApprovalResult } from "../../application/server/approval-service.ts";
+import type { ApprovalResult, PendingView } from "../../application/server/approval-service.ts";
 import type { GrantView } from "../../application/server/consent.ts";
 import { revealed } from "../../shared/reveal.ts";
 import { type Command, flagOption } from "../command.ts";
@@ -9,27 +9,29 @@ import { withAdmin } from "./admin.ts";
 export const approve: Command = {
   name: "approve",
   side: "server",
-  args: "<id> [--hour]",
-  summary: "run a pending request (once); --hour: let that token act for an hour",
-  options: { hour: { type: "boolean" } },
+  args: "<id> [--grant]",
+  summary: "run a pending request (once); --grant: let that token go on without asking",
+  options: { grant: { type: "boolean" } },
   async run(input) {
     const id = input.args[0];
-    if (!id) return fail("usage: orca-worker approve <id> [--hour]");
-    const hour = flagOption(input, "hour");
-    if (hour && id.startsWith("rm-")) {
+    if (!id) return fail("usage: orca-worker approve <id> [--grant]");
+    const wanted = flagOption(input, "grant");
+    if (wanted && id.startsWith("rm-")) {
       return fail(
-        `${id}: --hour does not apply to \`worktree rm\`, every removal is approved on its own; ` +
-          "nothing was approved, run approve without --hour",
+        `${id}: --grant does not apply to \`worktree rm\`, every removal is approved on its own; ` +
+          "nothing was approved, run approve without --grant",
       );
     }
     return withAdmin(input, async (admin) => {
-      const label = hour
-        ? (await admin.pending()).find((item) => item.id === id)?.requestedBy
-        : undefined;
-      const code = reportApproval(await admin.approve(id, hour));
-      if (label) {
-        const grant = (await admin.grants()).find((candidate) => candidate.label === label);
-        console.log(grant ? describeGrant(grant) : `no grant was given to ${label}`);
+      const item = wanted ? (await admin.pending()).find((one) => one.id === id) : undefined;
+      if (item) for (const line of cautions(item)) console.log(line);
+      const result = await admin.approve(id, wanted);
+      const code = reportApproval(result);
+      if (item) {
+        const { requestedBy } = item;
+        const granted = "granted" in result && result.granted;
+        const grant = granted && (await admin.grants()).find(({ label }) => label === requestedBy);
+        console.log(grant ? describeGrant(grant) : `no grant was given to ${requestedBy}`);
       }
       return code;
     });
@@ -66,6 +68,7 @@ export const pending: Command = {
         console.log(
           `${item.id}  ${left}s left  by ${item.requestedBy}  ${item.place ?? "?"}  ${revealed(JSON.stringify(item.argv))}`,
         );
+        for (const line of cautions(item)) console.log(`         ${line}`);
       }
       return 0;
     }),
@@ -88,7 +91,7 @@ export const endGrant: Command = {
   name: "end-grant",
   side: "server",
   args: "<label>",
-  summary: "take back a grant before its hour is over",
+  summary: "take back a grant before its time is over",
   async run(input) {
     const label = input.args[0];
     if (!label) return fail("usage: orca-worker end-grant <label>");
@@ -121,7 +124,7 @@ export const status: Command = {
       console.log(`pending    ${state.pending}`);
       for (const [index, { label, access }] of state.tokens.entries()) {
         const grant = running.find((candidate) => candidate.label === label);
-        const note = grant ? `, acts without asking for ${minutesLeft(grant)} min` : "";
+        const note = grant ? `, acts without asking for ${duration(grant.expiresIn)}` : "";
         console.log(`${(index === 0 ? "tokens" : "").padEnd(11)}${label} (${access})${note}`);
       }
       const { agent } = state;
@@ -151,13 +154,23 @@ export const reload: Command = {
     }),
 };
 
-function minutesLeft({ expiresIn }: GrantView): number {
-  return Math.ceil(expiresIn / 60);
+/** What the dashboard says on the card: the request may be a stranger's idea. */
+function cautions({ createdAt, read }: PendingView): string[] {
+  if (!read) return ["caution: nobody can tell whether it had read text from others"];
+  if (read.hold === "stopped") return ["caution: somebody has stopped it for now"];
+  if (read.hold) return ["caution: it is working on text from others right now"];
+  if (!read.at) return [];
+  const seconds = Math.max(0, (Date.parse(createdAt) - Date.parse(read.at)) / 1000);
+  return [`caution: it had read text from others ${duration(seconds)} before`];
+}
+
+function duration(seconds: number): string {
+  return seconds > 5400 ? `${Math.round(seconds / 3600)} h` : `${Math.ceil(seconds / 60)} min`;
 }
 
 function describeGrant(grant: GrantView): string {
   const { label, givenBy } = grant;
-  return `${label}  may act without asking for ${minutesLeft(grant)} min  (allowed from ${givenBy})`;
+  return `${label}  may act without asking for ${duration(grant.expiresIn)}  (allowed from ${givenBy})`;
 }
 
 function reportApproval(result: ApprovalResult): number {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CallerCredential, Credential } from "../../application/server/credentials.ts";
 import type { ServerSettings } from "../../application/server/settings.ts";
 import { ACCESS_LEVELS } from "../../domain/access.ts";
-import { MAX_CREDENTIALS, TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S } from "../../domain/limits.ts";
+import { MAX_AGENTS, MAX_TOKENS, TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S } from "../../domain/limits.ts";
 import { readPrivateJson } from "../filesystem/private-json.ts";
 import { resolveUserPath } from "../filesystem/user-path.ts";
 import { isPassphraseHash } from "../security/argon2-passphrases.ts";
@@ -74,8 +74,8 @@ const serverConfigSchema = z
   .strictObject({
     bind: z.array(addressSchema).min(1).default(["127.0.0.1"]),
     port: portSchema.default(DEFAULT_PORT),
-    tokens: z.array(callerSchema).max(MAX_CREDENTIALS).default([]),
-    agents: z.array(agentEntrySchema).max(MAX_CREDENTIALS).default([]),
+    tokens: z.array(callerSchema).max(MAX_TOKENS).default([]),
+    agents: z.array(agentEntrySchema).max(MAX_AGENTS).default([]),
     dashboard: z
       .strictObject({
         passphrase_hash: z

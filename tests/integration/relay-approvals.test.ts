@@ -1,11 +1,6 @@
 /** From a caller that has to ask, through the owner's button in the relay, to orca. */
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-  type FakeRelay,
-  fakeRelay,
-  RELAY_TOKEN,
-  type RelayRequest,
-} from "../support/fake-relay.ts";
+import { type FakeRelay, fakeRelay, RELAY_TOKEN } from "../support/fake-relay.ts";
 import {
   cleanup,
   credential,
@@ -82,19 +77,19 @@ describe("approvals through the relay", () => {
     "an hour grant lets the next command run at once, until strangers are read or it is over",
     () =>
       withRelay(async (h, relay) => {
+        // Long before the request: the person is told, and their word covers it.
+        relay.memberTextAt = Date.now() - 12 * 60_000;
         relay.decide(await ask(h, relay, create("x")), "hour");
         await endedIs(relay, 1);
+        expect(relay.ended[0]).toMatchObject({ outcome: "done", granted: true });
         expect((await h.run(create("y"))).status).toBe(200);
 
-        // Long before the grant: that is what the person knew about.
+        // Anything after that is news, however long ago it is by now.
         relay.memberTextAt = Date.now() - 11 * 60_000;
-        expect((await h.run(create("y2"))).status).toBe(200);
-        relay.memberTextAt = Date.now();
-        expect((await h.run(create("z"))).status).toBe(202);
-        expect(ran(h)).toEqual([create("x"), create("y"), create("y2")]);
+        const again = await ask(h, relay, create("z"));
+        expect(ran(h)).toEqual([create("x"), create("y")]);
 
-        relay.memberTextAt = null;
-        relay.decide(relay.requests.at(-1) as RelayRequest, "hour");
+        relay.decide(again, "hour");
         await endedIs(relay, 2);
         expect((await h.run(create("z2"))).status).toBe(200);
         h.clockOffsetMs = 3_600_000;
@@ -123,6 +118,40 @@ describe("approvals through the relay", () => {
       }),
     15_000,
   );
+
+  test("a word from before something was read is good for that one command", () =>
+    withRelay(async (h, relay) => {
+      const request = await ask(h, relay, create("x"));
+      expect(request.can_grant).toBe(true);
+      relay.memberTextAt = Date.now();
+      relay.decide(request, "hour");
+      await endedIs(relay, 1);
+      expect(relay.ended[0]).toMatchObject({ outcome: "done", granted: false });
+      expect((await h.run(create("y"))).status).toBe(202);
+    }));
+
+  test("while a stranger's text is worked on, only this request can be allowed", () =>
+    withRelay(async (h, relay) => {
+      relay.hold = "reading";
+      const request = await ask(h, relay, create("x"));
+      expect(request.can_grant).toBe(false);
+      expect(request.fields[0]?.name).toBe("확인");
+      expect(request.fields[0]?.value).toContain("지금 다른 사람의 글을 처리하고 있습니다");
+    }));
+
+  test("a grant goes when the caller is stopped, also when it does nothing", () =>
+    withRelay(async (h, relay) => {
+      relay.decide(await ask(h, relay, create("x")), "hour");
+      await endedIs(relay, 1);
+      expect(h.server.consent.list()).toHaveLength(1);
+      relay.hold = "stopped";
+      await until(() => h.server.consent.list().length === 0, 5000, "the grant to end");
+      relay.hold = null;
+      expect((await h.run(create("y"))).status).toBe(202);
+      expect(h.auditEntries()).toContainEqual(
+        expect.objectContaining({ event: "grant_ended", detail: "stopped" }),
+      );
+    }));
 
   test("a grant does not count while the relay cannot be asked", () =>
     withRelay(async (h, relay) => {
@@ -244,6 +273,8 @@ describe("approvals through the relay", () => {
     expect(relay.ended).toEqual([
       { id: request.id, expires_at: request.expires_at, outcome: "dropped", by: null },
     ]);
+    // What was on its way when the server stopped may still arrive.
+    await Bun.sleep(150);
     const hits = relay.hits.length;
     await Bun.sleep(300);
     expect(relay.hits).toHaveLength(hits);
