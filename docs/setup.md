@@ -78,7 +78,11 @@ curl http://<server>:47831/run \
 | 502 | 실행 중에 연결이 끊겨 결과를 모릅니다. 실행됐을 수 있습니다. |
 | 503 | agent나 Orca에 연결할 수 없습니다. |
 
-실패한 호출을 자동으로 다시 시도하지 않습니다. 허용하는 명령과 플래그는 [command-table.ts](../src/domain/argv/command-table.ts)에 있습니다.
+실패한 호출을 자동으로 다시 시도하지 않습니다. 허용하는 명령과 플래그는 `{"argv": ["help"]}`로 물어보거나 [command-table.ts](../src/domain/argv/command-table.ts)에서 봅니다.
+
+호출하는 에이전트에게는 [호출 가이드](calling.md)를 주세요. 상황별 예시가 있습니다.
+
+`--repo`나 `--worktree` 없이 부른 목록은 agent가 허용한 저장소의 줄만 남겨서 돌려줍니다. Orca의 답을 알아볼 수 없으면 내용 대신 `unexpected output`을 돌려줍니다.
 
 ## 5. 승인
 
@@ -91,6 +95,22 @@ orca-worker deny <id>
 ```
 
 대기 중인 요청은 메모리에만 있습니다. server를 다시 시작하면 실행되지 않고 사라집니다.
+
+### Discord로 알림 받기 (선택)
+
+요청은 10분이 지나면 사라집니다. 놓치지 않으려면 Discord 웹훅을 연결하세요. 요청이 오면 메시지를 보내고, 승인하거나 거부하거나 만료되면 그 메시지를 고칩니다. 알려 주기만 하며 Discord에서는 승인할 수 없습니다.
+
+Discord에서 나만 보는 채널의 **채널 편집 → 연동**에서 웹훅을 만들어 URL을 복사한 뒤 server에서 실행합니다.
+
+```sh
+orca-worker set-webhook --mention <내 Discord 사용자 ID> \
+  --dashboard http://<server Tailscale IP>:47831/dashboard
+orca-worker test-webhook
+```
+
+URL은 화면에 보이지 않게 물어보고 설정 파일(0600)에만 저장합니다. 가진 사람은 누구나 그 채널에 글을 쓸 수 있으니 토큰처럼 다루세요. `--mention`과 `--dashboard`는 생략해도 됩니다. 멘션은 요청이 몰려도 1분에 한 번만 보냅니다.
+
+Discord에는 워크트리와 저장소 폴더의 이름, 요청한 쪽의 이름, 대시보드 주소가 전달됩니다. 끄려면 `orca-worker remove-webhook`을 실행합니다.
 
 ## 6. 토큰 교체
 
@@ -118,6 +138,8 @@ Cloudflare는 100초쯤 지나면 응답을 끊습니다. 그 전에 결과를 �
 "timeout": { "default_s": 90, "max_s": 90 }
 ```
 
+`agent wait`처럼 기다리는 명령은 이보다 5초 짧게, 여기서는 85초까지 기다릴 수 있습니다.
+
 이제 토큰을 가진 쪽은 어디서든 허용한 저장소의 터미널에 입력할 수 있습니다. 암호처럼 다루세요.
 
 ## 8. GitHub Actions로 배포 (선택)
@@ -133,6 +155,15 @@ Cloudflare는 100초쯤 지나면 응답을 끊습니다. 그 전에 결과를 �
 Tailscale ACL에서 `tag:gh-runner`가 server에 Tailscale SSH로 접속할 수 있어야 합니다. server에서는 `loginctl enable-linger`를 한 번 실행해 두세요.
 
 첫 배포는 설정 파일이 없으면 바이너리만 설치하고 멈춥니다. 2번을 마친 뒤 다시 실행하세요.
+
+## 9. 업데이트
+
+server와 agent는 허용 목록이 같아야 연결됩니다. 명령이나 플래그가 바뀐 버전은 두 기기를 모두 올려야 하고, 한쪽만 올린 동안 `/run`은 503을 돌려줍니다. 대기 중이던 삭제 요청은 server를 다시 시작할 때 사라집니다.
+
+1. server를 새 버전으로 바꿉니다. GitHub Actions를 쓰면 `main`에 푸시하면 됩니다.
+2. Orca가 있는 기기에서 같은 커밋을 받아 `./deploy/macos/install-agent.sh`를 실행합니다.
+
+`orca-worker status`에 agent가 보이면 끝입니다. 호출자 쪽까지 확인하려면 아무것도 바꾸지 않는 `bun run smoke --read-only --url <주소> --token-stdin`을 쓰세요. 거절당한 agent는 1분마다 다시 연결하므로 순서를 바꿔도 됩니다.
 
 ## 개발
 

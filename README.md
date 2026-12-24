@@ -37,6 +37,7 @@ flowchart LR
   <tr><th align="left" nowrap>이중 확인</th><td>agent는 서버가 보낸 명령도 그대로 믿지 않고, 허용 목록과 실제 경로를 직접 다시 확인합니다.</td></tr>
   <tr><th align="left" nowrap>열린 포트 없음</th><td>Orca가 있는 컴퓨터는 밖으로 연결만 합니다. 서버도 localhost와 Tailscale 주소에서만 듣습니다.</td></tr>
   <tr><th align="left" nowrap>대시보드</th><td>무엇이 지워지고 무엇이 남는지 보고 승인하거나 거부합니다. 새 요청과 실행 결과는 새로 고침 없이 나타나고, 휴대폰에서도 쓸 수 있습니다.</td></tr>
+  <tr><th align="left" nowrap>알림</th><td>승인을 기다리는 요청이 생기면 Discord로 알려 주고, 끝나면 그 메시지를 고칩니다.</td></tr>
   <tr><th align="left" nowrap>감사 로그</th><td>모든 호출과 승인을 기록하고, 토큰은 남기지 않습니다.</td></tr>
   <tr><th align="left" nowrap>단일 바이너리</th><td>대시보드까지 실행 파일 하나에 들어 있습니다.</td></tr>
 </table>
@@ -45,6 +46,6 @@ flowchart LR
 
 <div align="center">
 
-[설치와 설정](docs/setup.md)
+[설치와 설정](docs/setup.md) · [호출 가이드](docs/calling.md)
 
 </div>
