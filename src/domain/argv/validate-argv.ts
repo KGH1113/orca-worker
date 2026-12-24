@@ -23,6 +23,8 @@ export interface Target {
 /** What a valid argv asks for. */
 export interface ValidCommand {
   readonly key: CommandKey;
+  /** The flags that were given with their values, or true for flags without one. */
+  readonly flags: ReadonlyMap<string, string | true>;
   /** The terminal or agent it acts on, if any. */
   readonly target: Target | undefined;
 }
@@ -39,34 +41,38 @@ export interface ValidCommand {
  * checked as well.
  */
 export function validateArgv(argv: readonly string[], policy?: RepoPolicy): ValidCommand {
-  const { key, flags } = splitCommand(argv);
+  const { key, rest } = splitCommand(argv);
 
   const rejected = argv.find(isRejectedFlag);
   if (rejected !== undefined) throw notAllowed(clip(splitFlag(rejected)[0]));
 
   const spec: CommandSpec = COMMANDS[key];
-  const seen = new Set<string>();
+  const flags = new Map<string, string | true>();
   let target: Target | undefined;
-  for (let i = 0; i < flags.length; ) {
-    const token = flags[i] as string;
+  for (let i = 0; i < rest.length; ) {
+    const token = rest[i] as string;
     if (!token.startsWith("--")) {
-      throw notAllowed(`unexpected positional argument at argv[${argv.length - flags.length + i}]`);
+      throw notAllowed(`unexpected positional argument at argv[${argv.length - rest.length + i}]`);
     }
     const [name, inline] = splitFlag(token);
     const kind = Object.hasOwn(spec.flags, name) ? spec.flags[name] : undefined;
-    if (kind === undefined) throw notAllowed(`flag not allowed for ${key}: ${clip(name)}`);
-    if (seen.has(name) && !spec.repeatable?.includes(name)) {
+    if (kind === undefined) {
+      const allowed = Object.keys(spec.flags).join(", ");
+      throw notAllowed(`flag not allowed for ${key}: ${clip(name)} (allowed: ${allowed})`);
+    }
+    if (flags.has(name) && !spec.repeatable?.includes(name)) {
       throw notAllowed(`duplicate flag: ${name}`);
     }
-    seen.add(name);
 
     if (kind === "bool") {
       if (inline !== undefined) throw notAllowed(`${name} does not take a value`);
+      flags.set(name, true);
       i += 1;
       continue;
     }
-    const value = inline ?? separateValue(name, flags[i + 1]);
+    const value = inline ?? separateValue(name, rest[i + 1]);
     checkValue(name, kind, value, policy);
+    flags.set(name, value);
     if (kind === "terminal" || kind === "agent") target = { kind, flag: name, id: value };
     if (inline !== undefined && isRejectedFlag(inline))
       throw notAllowed(clip(splitFlag(inline)[0]));
@@ -74,11 +80,11 @@ export function validateArgv(argv: readonly string[], policy?: RepoPolicy): Vali
   }
 
   for (const group of spec.required ?? []) {
-    if (!group.some((flag) => seen.has(flag))) {
+    if (!group.some((flag) => flags.has(flag))) {
       throw notAllowed(`${key} requires ${group.join(" or ")}`);
     }
   }
-  return { key, target };
+  return { key, flags, target };
 }
 
 function separateValue(name: string, next: string | undefined): string {
@@ -89,7 +95,7 @@ function separateValue(name: string, next: string | undefined): string {
   return next;
 }
 
-function splitCommand(argv: readonly string[]): { key: CommandKey; flags: readonly string[] } {
+function splitCommand(argv: readonly string[]): { key: CommandKey; rest: readonly string[] } {
   const [verb = "", next] = argv;
   const subcommands = VERBS.get(verb);
   if (subcommands === undefined) {
@@ -99,7 +105,7 @@ function splitCommand(argv: readonly string[]): { key: CommandKey; flags: readon
     if (next !== undefined && !next.startsWith("--")) {
       throw new RejectedError(ErrorCode.verbNotAllowed, `${verb} takes no subcommand`);
     }
-    return { key: verb as CommandKey, flags: argv.slice(1) };
+    return { key: verb as CommandKey, rest: argv.slice(1) };
   }
   if (next === undefined || !subcommands.has(next)) {
     throw new RejectedError(
@@ -107,5 +113,5 @@ function splitCommand(argv: readonly string[]): { key: CommandKey; flags: readon
       `${verb}: allowed subcommands are ${[...subcommands].join(", ")}`,
     );
   }
-  return { key: `${verb} ${next}` as CommandKey, flags: argv.slice(2) };
+  return { key: `${verb} ${next}` as CommandKey, rest: argv.slice(2) };
 }

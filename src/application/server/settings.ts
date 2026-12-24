@@ -78,7 +78,14 @@ export class SettingsStore implements SettingsSource {
   }
 }
 
-/** Effective orca timeout: the default when not requested, capped at the configured maximum. */
-export function effectiveTimeout(timeout: TimeoutSettings, requestedS: number | null): number {
-  return requestedS === null ? timeout.defaultS : Math.min(requestedS, timeout.maxS);
+/**
+ * Effective orca timeout: what was requested, else the default or the time the command needs,
+ * capped at the configured maximum.
+ */
+export function effectiveTimeout(
+  timeout: TimeoutSettings,
+  requestedS: number | null,
+  neededS = 0,
+): number {
+  return Math.min(requestedS ?? Math.max(timeout.defaultS, neededS), timeout.maxS);
 }

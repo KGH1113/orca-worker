@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { CommandKey } from "../../src/domain/argv/command-table.ts";
+import { COMMANDS, type CommandKey } from "../../src/domain/argv/command-table.ts";
 import { validateArgv } from "../../src/domain/argv/validate-argv.ts";
 import { RejectedError } from "../../src/domain/errors.ts";
+import { MAX_DETAIL_CHARS } from "../../src/domain/limits.ts";
 import { parseAgentConfig } from "../../src/infrastructure/config/agent-config.ts";
 import { resolveRealPath } from "../../src/infrastructure/filesystem/real-path.ts";
 import { agentDocument, cleanup, layout, tempDir } from "../support/harness.ts";
@@ -97,6 +98,24 @@ describe("validateArgv with a repo policy", () => {
       [["agent", "list", "--worktree", worktree, "--state", "working", "--json"], "agent list"],
       [["agent", "read", "--id", "5775445a-4888", "--limit", "20", "--json"], "agent read"],
       [["agent", "send", "--id", "5775445a-4888", "--text", "go on", "--now"], "agent send"],
+      [["agent", "show", "--id", "5775445a-4888", "--json"], "agent show"],
+      [["agent", "wait", "--request-id", "0d6f-3f0e", "--timeout", "60", "--json"], "agent wait"],
+      [["agent", "installed", "--json"], "agent installed"],
+      [["agent", "models", "--agent", "claude", "--json"], "agent models"],
+      [
+        ["terminal", "wait", "--terminal", "term_abc", "--for", "exit", "--timeout-ms", "5000"],
+        "terminal wait",
+      ],
+      // The whole machine, as JSON that the agent can cut down to the allowed repos.
+      [["repo", "list", "--json"], "repo list"],
+      [["terminal", "list", "--json"], "terminal list"],
+      [["agent", "list", "--state=working", "--json"], "agent list"],
+      [
+        ["worktree", "set", "--worktree", worktree, "--workspace-status", "in-review", "--read"],
+        "worktree set",
+      ],
+      [["worktree", "set", "--worktree", worktree, "--issue", "43", "--pr=null"], "worktree set"],
+      [["worktree", "set", "--worktree", worktree, "--comment=", "--unread"], "worktree set"],
       [["status"], "status"],
       [["status", "--json"], "status"],
       [["orchestration", "status"], "orchestration status"],
@@ -122,8 +141,9 @@ describe("validateArgv with a repo policy", () => {
       ["worktree"],
       ["status", "extra"],
       ["terminal", "create"],
+      ["repo", "rm"],
       ["agent", "hooks"],
-      ["agent", "installed"],
+      ["help"],
       ["--force"],
       ["toString"],
       ["__proto__"],
@@ -158,10 +178,21 @@ describe("validateArgv with a repo policy", () => {
       [["terminal", "send", "--terminal", "t", "--text", "--enter"], "starts with --"],
       [["worktree", "show"], "requires --worktree"],
       [["terminal", "send", "--text", "x"], "requires --terminal"],
-      // orca would fall back to the active terminal, or to all of them.
+      // orca would fall back to the active terminal.
       [["terminal", "read", "--screen"], "requires --terminal"],
-      [["terminal", "list", "--json"], "requires --worktree"],
-      [["agent", "list", "--json"], "requires --worktree"],
+      // Text for the whole machine cannot be cut down to the allowed repos.
+      [["repo", "list"], "requires --json"],
+      [["worktree", "list", "--limit", "5"], "requires --repo or --json"],
+      [["terminal", "list"], "requires --worktree or --json"],
+      [["agent", "list", "--state", "done"], "requires --worktree or --json"],
+      // Only JSON says whose message it was, and orca has its own idea of how long to wait.
+      [["agent", "wait", "--request-id", "1", "--timeout", "5"], "requires --json"],
+      [["agent", "wait", "--request-id", "1", "--json"], "requires --timeout"],
+      [["terminal", "wait", "--terminal", "t", "--for", "exit"], "requires --timeout-ms"],
+      [["agent", "models", "--json"], "requires --agent"],
+      [["worktree", "set", "--worktree", worktree], "requires --workspace-status or --comment"],
+      [["worktree", "set", "--worktree", worktree, "--read", "--no-parent"], "--no-parent"],
+      [["worktree", "set", "--worktree", worktree, "--parent-worktree", worktree], "--parent"],
       [["agent", "launch", "--agent", "claude"], "requires --worktree"],
       [["agent", "launch", "--worktree", worktree, "--agent", "claude", "--focus"], "--focus"],
       [["agent", "read", "5775445a-4888"], "positional"],
@@ -227,6 +258,11 @@ describe("validateArgv with a repo policy", () => {
     ]);
     for (const limit of ["1e5", "-1", "abc", "1234567890"])
       refuseArgument(["worktree", "list", "--limit", limit]);
+    for (const wait of ["0", "1.5", "-1", "1m", "1234567890"])
+      refuseArgument(["agent", "wait", "--request-id", "1", "--json", `--timeout=${wait}`]);
+    for (const link of ["0", "#43", "-1", "NULL", "https://example.com/pull/1", ""])
+      refuseArgument(["worktree", "set", "--worktree", worktree, `--pr=${link}`]);
+    refuseArgument(["worktree", "set", "--worktree", worktree, "--workspace-status="]);
     for (const ref of ["../x", "-x", "a..b", "a b", "a:b", "/abs", "a\u0001b"]) {
       refuseArgument(["worktree", "create", "--repo", "id:repo-1", "--name", "x", "--branch", ref]);
     }
@@ -234,6 +270,25 @@ describe("validateArgv with a repo policy", () => {
       refuseArgument(["terminal", "send", "--terminal", handle, "--text", "x"]);
     }
   });
+});
+
+test("a refused flag names the ones that would do, and every refusal fits the agent link", () => {
+  const refusalOf = (argv: string[]) => {
+    try {
+      validateArgv(argv);
+    } catch (error) {
+      return (error as RejectedError).detail;
+    }
+    return "";
+  };
+  expect(refusalOf(["agent", "list", "--all"])).toBe(
+    "flag not allowed for agent list: --all (allowed: --worktree, --state, --json)",
+  );
+  const longest = Object.keys(COMMANDS).map((key) =>
+    refusalOf([...key.split(" "), `--${"x".repeat(200)}`]),
+  );
+  expect(longest.every((detail) => detail.includes("(allowed: --"))).toBe(true);
+  expect(Math.max(...longest.map((detail) => detail.length))).toBeLessThan(MAX_DETAIL_CHARS);
 });
 
 test("without a policy (server) only shapes are checked; ids and real paths are the agent's job", () => {

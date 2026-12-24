@@ -1,8 +1,12 @@
 import type { Approval } from "../../domain/approval.ts";
+import { readWait } from "../../domain/argv/agent-wait.ts";
 import { type CommandKey, isGated } from "../../domain/argv/command-table.ts";
 import { notAllowed } from "../../domain/argv/flags.ts";
+import { MachineList } from "../../domain/argv/machine-lists.ts";
+import type { RepoPolicy } from "../../domain/argv/repo-policy.ts";
 import { checkWorktreeSelector } from "../../domain/argv/selectors.ts";
-import { type Target, validateArgv } from "../../domain/argv/validate-argv.ts";
+import { type Target, type ValidCommand, validateArgv } from "../../domain/argv/validate-argv.ts";
+import { checkWait, isWait } from "../../domain/argv/waiting.ts";
 import { ErrorCode, RejectedError } from "../../domain/errors.ts";
 import type { Job, JobResult } from "../../domain/job.ts";
 import type { AuditTrail } from "../ports/audit.ts";
@@ -23,12 +27,13 @@ interface JobHandlerDeps {
 
 /**
  * Decides on and runs jobs from the server without trusting it: the argv is validated again
- * against the local repo policy (real paths, and the repo a terminal or agent belongs to), gated
- * commands need a human approval that is used only once, and jobs that arrive after `acceptBy` are
- * never started.
+ * against the local repo policy (real paths, and the repo a terminal or agent belongs to), lists
+ * of the whole machine are cut down to allowed repos, gated commands need a human approval that is
+ * used only once, and jobs that arrive after `acceptBy` are never started.
  */
 export class JobHandler {
   private running = 0;
+  private waiting = 0;
   private readonly approvals = new UsedApprovals();
 
   constructor(private readonly deps: JobHandlerDeps) {}
@@ -46,15 +51,19 @@ export class JobHandler {
       this.deps.audit.record("expired", { ...describe(job), extra: { job: job.id } });
       return { kind: "expired" };
     }
-    const settings = this.deps.settings();
+    const { policy, timeoutMaxS, maxConcurrent } = this.deps.settings();
+    const timeoutS = Math.min(job.timeoutS, timeoutMaxS);
     try {
-      const { key, target } = validateArgv(job.argv, settings.policy);
+      const command = validateArgv(job.argv, policy);
+      checkWait(command, timeoutS);
       if (job.mode === "check") return { kind: "checked" };
-      const approval = isGated(key) ? this.requireApproval(job, key) : undefined;
-      if (this.running >= settings.maxConcurrent) return { kind: "busy" };
+      const approval = isGated(command.key) ? this.requireApproval(job, command.key) : undefined;
+      if (this.running >= maxConcurrent) return { kind: "busy" };
+      // Waits only pass the time: they may fill half of the places, not keep all work out.
+      if (isWait(command) && this.waiting >= Math.ceil(maxConcurrent / 2)) return { kind: "busy" };
       if (!begin()) return null;
       if (approval) this.approvals.use(approval);
-      return await this.run(job, target, settings);
+      return await this.run(job, command, policy, timeoutS);
     } catch (error) {
       if (!(error instanceof RejectedError)) throw error;
       const { code, detail } = error;
@@ -63,10 +72,17 @@ export class JobHandler {
     }
   }
 
-  private async run(job: Job, target: Target | undefined, limits: JobLimits): Promise<JobResult> {
+  private async run(
+    job: Job,
+    command: ValidCommand,
+    policy: RepoPolicy,
+    timeoutS: number,
+  ): Promise<JobResult> {
+    const waits = isWait(command);
     this.running += 1;
+    if (waits) this.waiting += 1;
     try {
-      const outcome = await this.execute(job, target, limits);
+      const outcome = await this.execute(job.argv, command, policy, timeoutS);
       if (outcome.kind === "bad_request") return outcome;
       const { exit, ms, stdout, error } = outcome.body;
       this.deps.audit.record("run", {
@@ -83,27 +99,33 @@ export class JobHandler {
       return outcome;
     } finally {
       this.running -= 1;
+      if (waits) this.waiting -= 1;
     }
   }
 
-  /** Spawns orca. A terminal or agent is first looked up there and has to be in an allowed repo. */
+  /** Spawns orca and passes on its output, once it is certain to be about allowed repos only. */
   private async execute(
-    job: Job,
-    target: Target | undefined,
-    { policy, timeoutMaxS }: JobLimits,
+    argv: readonly string[],
+    command: ValidCommand,
+    policy: RepoPolicy,
+    timeoutS: number,
   ): Promise<OrcaOutcome> {
     const orca = this.deps.orca();
-    if (target) {
-      const location = await orca.locate(target);
-      if (location.kind === "unavailable") return location;
-      if (location.kind === "unknown") {
-        throw notAllowed(`${target.flag}: no such ${target.kind}`);
-      }
-      for (const worktree of location.worktrees) {
-        checkWorktreeSelector(target.flag, `id:${worktree}`, policy);
-      }
+    const unavailable = command.target && (await requireAllowed(command.target, orca, policy));
+    if (unavailable) return unavailable;
+
+    const list = MachineList.of(command);
+    if (list) {
+      const outcome = await orca.run(list.argvFor(argv), timeoutS);
+      if (outcome.kind === "bad_request") return outcome;
+      return { ...outcome, body: list.scope(outcome.body, policy) };
     }
-    return orca.run(job.argv, Math.min(job.timeoutS, timeoutMaxS));
+
+    const outcome = await orca.run(argv, timeoutS);
+    if (command.key !== "agent wait" || outcome.kind === "bad_request") return outcome;
+    const { agent, report } = readWait(outcome.body);
+    if (!agent) return { ...outcome, body: report };
+    return (await requireAllowed(agent, orca, policy)) ?? outcome;
   }
 
   private requireApproval(job: Job, command: CommandKey): Approval {
@@ -115,6 +137,21 @@ export class JobHandler {
     }
     return job.approval;
   }
+}
+
+/** A terminal or agent has to be in an allowed repo. Returns what to answer when Orca is away. */
+async function requireAllowed(
+  target: Target,
+  orca: OrcaExecutor,
+  policy: RepoPolicy,
+): Promise<OrcaOutcome | undefined> {
+  const location = await orca.locate(target);
+  if (location.kind === "unavailable") return location;
+  if (location.kind === "unknown") throw notAllowed(`${target.flag}: no such ${target.kind}`);
+  for (const worktree of location.worktrees) {
+    checkWorktreeSelector(target.flag, `id:${worktree}`, policy);
+  }
+  return undefined;
 }
 
 function describe(job: Job) {

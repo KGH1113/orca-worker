@@ -11,6 +11,7 @@ export type Action =
   | "input"
   | "interrupt"
   | "close"
+  | "edit"
   | "lookup"
   | "run"
   | "login"
@@ -161,8 +162,10 @@ function describe(entry: Activity): Text {
 }
 
 /** Adds how a run ended to what it was. */
-function withResult(text: Text, { exit, outcome }: Activity): Text {
+function withResult(text: Text, { argv, exit, outcome }: Activity): Text {
   if (exit === 0) return text;
+  // The way orca says "not yet": the agent simply works longer than the caller wanted to wait.
+  if (exit === 2 && argv && commandOf(argv) === "agent wait") return text;
   const unclear = exit === null && isUnclear(outcome);
   return { ...text, note: failureText(exit, outcome), ending: unclear ? UNCLEAR : FAILED };
 }
@@ -179,10 +182,14 @@ function describeCommand(argv: readonly string[]): Text {
       };
     case "worktree rm":
       return { action: "remove", subject: name };
+    case "worktree set":
+      return { action: "edit", subject: name, note: boardChange(argv) };
     case "terminal list":
       return { action: "lookup", subject: name, note: "터미널 목록" };
     case "terminal read":
       return { action: "lookup", note: "터미널 화면" };
+    case "terminal wait":
+      return { action: "lookup", note: "터미널이 끝나기를 기다림" };
     case "terminal send": {
       const text = flagValue(argv, "--text");
       if (!text && argv.includes("--interrupt")) {
@@ -194,8 +201,16 @@ function describeCommand(argv: readonly string[]): Text {
       return { action: "run", subject: name, note: flagValue(argv, "--prompt") ?? "" };
     case "agent list":
       return { action: "lookup", subject: name, note: "에이전트 목록" };
+    case "agent show":
+      return { action: "lookup", note: "에이전트 상태" };
     case "agent read":
       return { action: "lookup", note: "에이전트 대화" };
+    case "agent wait":
+      return { action: "lookup", note: "에이전트의 답을 기다림" };
+    case "agent installed":
+      return { action: "lookup", note: "쓸 수 있는 에이전트" };
+    case "agent models":
+      return { action: "lookup", note: "쓸 수 있는 모델" };
     case "agent send":
       return { action: "input", note: flagValue(argv, "--text") ?? "" };
     case "terminal close":
@@ -204,10 +219,32 @@ function describeCommand(argv: readonly string[]): Text {
       return { action: "lookup", subject: name };
     case "worktree list":
       return { action: "lookup", note: "워크트리 목록" };
+    case "repo list":
+      return { action: "lookup", note: "저장소 목록" };
     case "status":
     case "orchestration status":
       return { action: "lookup", note: "Orca 상태" };
     default:
-      return { action: "run", subject: command };
+      // "help agent send" asks about a command, whatever it names.
+      return command.startsWith("help")
+        ? { action: "lookup", note: "명령 설명" }
+        : { action: "run", subject: command };
   }
 }
+
+/** What `worktree set` changes, in the words of the board. */
+function boardChange(argv: readonly string[]): string {
+  const status = flagValue(argv, "--workspace-status");
+  const comment = flagValue(argv, "--comment");
+  if (comment) return comment;
+  if (status) return STATUSES[status] ?? status;
+  return argv.includes("--unread") ? "안 읽음으로 표시" : "정보 변경";
+}
+
+/** The columns every board starts with. */
+const STATUSES: Readonly<Record<string, string>> = {
+  todo: "할 일로 옮김",
+  "in-progress": "진행 중으로 옮김",
+  "in-review": "검토 중으로 옮김",
+  completed: "완료로 옮김",
+};

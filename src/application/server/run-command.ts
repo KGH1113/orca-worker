@@ -1,5 +1,7 @@
 import { isGated } from "../../domain/argv/command-table.ts";
+import { HELP, helpText } from "../../domain/argv/help.ts";
 import { validateArgv } from "../../domain/argv/validate-argv.ts";
+import { checkWait, neededTimeS } from "../../domain/argv/waiting.ts";
 import type { JobOutcome } from "../../domain/job.ts";
 import type { JobDispatcher } from "../ports/agent-link.ts";
 import type { ApprovalService, RequestResult } from "./approval-service.ts";
@@ -11,7 +13,11 @@ export interface RunCommandRequest {
   readonly requestedBy: string;
 }
 
-export type RunCommandResult = RequestResult | { status: "finished"; outcome: JobOutcome };
+export type RunCommandResult =
+  | RequestResult
+  | { status: "finished"; outcome: JobOutcome }
+  /** The server knew the answer itself. */
+  | { status: "answered"; text: string };
 
 /** Runs an allowed command once, or queues it when it needs a human approval. */
 export class RunCommand {
@@ -25,14 +31,15 @@ export class RunCommand {
 
   /** Throws RejectedError before anything is sent when the argv is not allowed. */
   async execute({ argv, timeoutS, requestedBy }: RunCommandRequest): Promise<RunCommandResult> {
-    if (isGated(validateArgv(argv).key)) {
+    const { timeout } = this.deps.settings.current;
+    if (argv[0] === HELP) return { status: "answered", text: helpText(argv.slice(1), timeout) };
+    const command = validateArgv(argv);
+    if (isGated(command.key)) {
       return this.deps.approvals.request(argv, requestedBy, timeoutS);
     }
-    const outcome = await this.deps.jobs.dispatch({
-      mode: "run",
-      argv,
-      timeoutS: effectiveTimeout(this.deps.settings.current.timeout, timeoutS),
-    });
+    const limitS = effectiveTimeout(timeout, timeoutS, neededTimeS(command));
+    checkWait(command, limitS);
+    const outcome = await this.deps.jobs.dispatch({ mode: "run", argv, timeoutS: limitS });
     return { status: "finished", outcome };
   }
 }

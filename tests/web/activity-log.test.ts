@@ -1,5 +1,6 @@
 /** How audit events read in the log and requests on their card. */
 import { describe, expect, test } from "bun:test";
+import { COMMANDS } from "../../src/domain/argv/command-table.ts";
 import type { Activity } from "../../src/interfaces/dashboard/contract.ts";
 import { logOf } from "../../web/lib/activity-log.ts";
 import { flagValue, shellWords, worktreeName } from "../../web/lib/argv.ts";
@@ -57,6 +58,40 @@ describe("log", () => {
       { action: "input", note: "계속해줘" },
       { action: "run", subject: "a", note: "고쳐줘" },
     ]);
+  });
+
+  test("board changes say what changed; an agent that needs longer has not failed", () => {
+    const set = (...flags: string[]) =>
+      event("run", {
+        argv: ["worktree", "set", "--worktree", "path:/w/shop/a", ...flags],
+        exit: 0,
+      });
+    const wait = ["agent", "wait", "--request-id", "r1", "--timeout", "60", "--json"];
+    const lines = linesOf([
+      set("--workspace-status", "in-review"),
+      set("--workspace-status=qa", "--comment", "리뷰 부탁"),
+      set("--unread"),
+      set("--pr", "12"),
+      event("run", { argv: wait, exit: 2, outcome: "ran" }),
+      event("run", { argv: wait, exit: 1, outcome: "ran" }),
+      event("run", { argv: ["repo", "list", "--json"], outcome: "unexpected output" }),
+    ]);
+    expect(lines).toMatchObject([
+      { action: "edit", subject: "a", note: "검토 중으로 옮김", ending: null },
+      { action: "edit", subject: "a", note: "리뷰 부탁" },
+      { action: "edit", subject: "a", note: "안 읽음으로 표시" },
+      { action: "edit", subject: "a", note: "정보 변경" },
+      { action: "lookup", note: "에이전트의 답을 기다림", ending: null },
+      { action: "lookup", ending: { text: "실패" } },
+      { action: "lookup", note: "Orca의 답을 알아볼 수 없음", ending: { text: "실패" } },
+    ]);
+  });
+
+  test("every command a caller may run has words of its own", () => {
+    for (const command of [...Object.keys(COMMANDS), "help", "help agent send"]) {
+      const [line] = linesOf([event("run", { argv: command.split(" "), exit: 0 })]);
+      expect(line?.subject).not.toBe(command);
+    }
   });
 
   test("a line keeps its key while more lookups join it", () => {
@@ -129,6 +164,13 @@ describe("card", () => {
 
   test("refusals are explained; what has no translation is shown as it is", () => {
     expect(explain("flag not allowed for terminal send: --json")).toBe("쓸 수 없는 플래그 --json");
+    expect(explain("flag not allowed for agent list: --all (allowed: --worktree, --json)")).toBe(
+      "쓸 수 없는 플래그 --all",
+    );
+    expect(explain("--timeout: at most 85 with a time limit of 90 s")).toBe(
+      "제한 시간보다 긴 대기",
+    );
+    expect(explain("help: no command repo rm")).toBe("없는 명령 repo rm");
     expect(explain("worktree rm requires --worktree")).toBe("빠진 플래그 --worktree");
     expect(explain("--worktree: path outside repo allowlist")).toBe("허용한 저장소 밖의 경로");
     expect(explain("--terminal: no such terminal")).toBe("없는 터미널");

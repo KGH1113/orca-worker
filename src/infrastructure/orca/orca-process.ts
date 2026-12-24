@@ -4,7 +4,7 @@ import type { Location, OrcaExecutor, OrcaOutcome } from "../../application/port
 import type { Target } from "../../domain/argv/validate-argv.ts";
 import type { RunReport } from "../../domain/job.ts";
 import { errorKind } from "../../shared/failure.ts";
-import { isRecord } from "../../shared/json.ts";
+import { isRecord, parseJson } from "../../shared/json.ts";
 import { resolveRealPath } from "../filesystem/real-path.ts";
 import { capture } from "./capped-capture.ts";
 
@@ -196,15 +196,6 @@ function exitCodeOf(child: Bun.Subprocess): number | null {
   if (!child.signalCode) return null;
   const signals = os.constants.signals as Readonly<Record<string, number>>;
   return -(signals[child.signalCode] ?? 1);
-}
-
-/** The parsed document, or undefined when the text is not JSON. */
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
 }
 
 /** orca reports its errors either as `{"error":{"code":…}}` on stdout or `error: <code>: …` on stderr. */

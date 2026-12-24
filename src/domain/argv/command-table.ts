@@ -5,14 +5,25 @@ import { canonicalJson } from "../../shared/json.ts";
 export type NamedKind =
   | "bool"
   | "text"
+  /** Text that `--flag=` clears. */
+  | "clearable"
   | "number"
+  /** How long orca waits before it answers. */
+  | "seconds"
+  | "millis"
+  /** A GitHub issue or pull request number, or `null` to remove it. */
+  | "link"
+  /** A column of the board. */
+  | "status"
   | "ident"
   | "name"
   | "ref"
   | "repo"
   | "worktree"
   | "terminal"
-  | "agent";
+  | "agent"
+  /** The receipt of an `agent send`. */
+  | "request";
 export type ArgKind = NamedKind | readonly string[];
 
 export interface CommandSpec {
@@ -27,6 +38,12 @@ export interface CommandSpec {
  * remote host or environment (--environment, --pairing-code, --host, …) are left out on purpose.
  */
 export const COMMANDS = {
+  // Lists without a repo or worktree cover the whole machine. They need --json, because the agent
+  // reads them and passes on only the rows of allowed repos (see machine-lists.ts).
+  "repo list": {
+    flags: { "--json": "bool" },
+    required: [["--json"]],
+  },
   "worktree create": {
     flags: {
       "--repo": "repo",
@@ -62,6 +79,33 @@ export const COMMANDS = {
   },
   "worktree list": {
     flags: { "--repo": "repo", "--limit": "number", "--json": "bool" },
+    required: [["--repo", "--json"]],
+  },
+  /** What the board shows about a worktree. Parents and hosts are not up to callers. */
+  "worktree set": {
+    flags: {
+      "--worktree": "worktree",
+      "--workspace-status": "status",
+      "--comment": "clearable",
+      "--display-name": "clearable",
+      "--issue": "link",
+      "--pr": "link",
+      "--read": "bool",
+      "--unread": "bool",
+      "--json": "bool",
+    },
+    required: [
+      ["--worktree"],
+      [
+        "--workspace-status",
+        "--comment",
+        "--display-name",
+        "--issue",
+        "--pr",
+        "--read",
+        "--unread",
+      ],
+    ],
   },
   "worktree rm": {
     flags: {
@@ -74,8 +118,7 @@ export const COMMANDS = {
   },
   "terminal list": {
     flags: { "--worktree": "worktree", "--limit": "number", "--json": "bool" },
-    // Without --worktree orca lists every terminal on the machine.
-    required: [["--worktree"]],
+    required: [["--worktree", "--json"]],
   },
   "terminal read": {
     flags: {
@@ -98,6 +141,16 @@ export const COMMANDS = {
     },
     // Without --terminal orca guesses "the current terminal".
     required: [["--terminal"]],
+  },
+  "terminal wait": {
+    flags: {
+      "--terminal": "terminal",
+      "--for": ["exit", "tui-idle"],
+      "--timeout-ms": "millis",
+      "--json": "bool",
+    },
+    // Without --timeout-ms orca waits for minutes.
+    required: [["--terminal"], ["--for"], ["--timeout-ms"]],
   },
   "terminal close": {
     flags: {
@@ -127,8 +180,11 @@ export const COMMANDS = {
       "--state": ["working", "blocked", "waiting", "done"],
       "--json": "bool",
     },
-    // Without --worktree orca lists every agent on the machine.
-    required: [["--worktree"]],
+    required: [["--worktree", "--json"]],
+  },
+  "agent show": {
+    flags: { "--id": "agent", "--json": "bool" },
+    required: [["--id"]],
   },
   "agent read": {
     flags: { "--id": "agent", "--limit": "number", "--json": "bool" },
@@ -137,6 +193,19 @@ export const COMMANDS = {
   "agent send": {
     flags: { "--id": "agent", "--text": "text", "--now": "bool", "--json": "bool" },
     required: [["--id"], ["--text"]],
+  },
+  "agent wait": {
+    flags: { "--request-id": "request", "--timeout": "seconds", "--json": "bool" },
+    // Only the JSON says whose message it was (see agent-wait.ts).
+    required: [["--request-id"], ["--timeout"], ["--json"]],
+  },
+  "agent installed": {
+    flags: { "--worktree": "worktree", "--json": "bool" },
+  },
+  "agent models": {
+    flags: { "--agent": "ident", "--worktree": "worktree", "--json": "bool" },
+    // Without --agent orca prints the models of every agent, far more than anyone can use.
+    required: [["--agent"]],
   },
   status: { flags: { "--json": "bool" } },
   "orchestration status": { flags: { "--json": "bool" } },

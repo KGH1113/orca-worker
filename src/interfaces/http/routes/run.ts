@@ -81,6 +81,11 @@ async function run(context: RequestContext, deps: RunRouteDeps): Promise<Respons
     switch (result.status) {
       case "finished":
         return finished(result.outcome, base, deps);
+      case "answered": {
+        const ms = Math.round(performance.now() - context.startedAt);
+        deps.audit.record("run", { ...base, httpStatus: 200, exit: 0, ms });
+        return responder.json(200, { ok: true, exit: 0, stdout: result.text, stderr: "", ms });
+      }
       case "pending":
         deps.audit.record("pending", { ...base, httpStatus: 202, pending: result.id });
         deps.logger.info(`pending ${result.id} requested by ${credential.label}`);

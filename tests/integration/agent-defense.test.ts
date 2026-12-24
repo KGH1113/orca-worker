@@ -111,13 +111,29 @@ test("forbidden flags, paths outside the allowlist, unapproved or replayed rm an
     // Only the questions where they are, never the texts.
     expect(orcaCalls()).toBe(2);
 
+    // Lists are cut down here, whatever the server lets through.
+    const listed = await server.send({ argv: ["agent", "list", "--json"] });
+    expect(listed).toMatchObject({ kind: "ran", body: { ok: false, stdout: "" } });
+    for (const argv of [
+      ["repo", "list"],
+      ["worktree", "list"],
+    ]) {
+      expect((await server.send({ argv })).kind).toBe("rejected");
+    }
+    const tooLong = ["agent", "wait", "--request-id", "r1", "--timeout", "60", "--json"];
+    expect(await server.send({ argv: tooLong })).toMatchObject({
+      kind: "rejected",
+      detail: "--timeout: at most 25 with a time limit of 30 s",
+    });
+    expect(orcaCalls()).toBe(3);
+
     const approval = { pending: "rm-abcd", approver: "cli", created: 1234 };
     expect((await server.send({ argv: rm, approval })).kind).toBe("ran");
     expect(await server.send({ argv: rm, approval })).toMatchObject({
       kind: "rejected",
       detail: "approval already used",
     });
-    expect(orcaCalls()).toBe(3);
+    expect(orcaCalls()).toBe(4);
 
     const audit = fs.readFileSync(path.join(l.dir, "agent-audit.jsonl"), "utf8");
     expect(audit).toContain("approval already used");

@@ -10,6 +10,7 @@ export const ErrorCode = {
   argumentNotAllowed: "argument not allowed",
   orcaUnavailable: "orca unavailable",
   timeout: "timeout",
+  unexpectedOutput: "unexpected output",
   resultLost: "result lost",
   agentBusy: "agent busy",
   tooManyPending: "too many pending approvals",

@@ -21,6 +21,7 @@ import { z } from "zod";
 import { APPROVERS, PENDING_ID_PATTERN } from "../../domain/approval.ts";
 import { REJECT_CODES } from "../../domain/errors.ts";
 import type { Job, JobResult, RunReport } from "../../domain/job.ts";
+import { MAX_DETAIL_CHARS } from "../../domain/limits.ts";
 import { argvSchema } from "../argv-schema.ts";
 
 export const PROTOCOL_VERSION = 1;
@@ -60,7 +61,7 @@ const runReportSchema = z.object({
   error: z.string().max(64).optional(),
 }) satisfies z.ZodType<RunReport>;
 
-const detailSchema = z.string().max(200);
+const detailSchema = z.string().max(MAX_DETAIL_CHARS);
 
 const jobResultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.enum(["ran", "timeout", "unavailable"]), body: runReportSchema }),

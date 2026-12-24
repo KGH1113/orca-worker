@@ -14,6 +14,7 @@ const ACTIONS: Readonly<Record<Action, readonly [word: string, icon: IconName]>>
   input: ["입력", "terminal"],
   interrupt: ["중단", "stop"],
   close: ["닫기", "x"],
+  edit: ["변경", "pencil"],
   lookup: ["조회", "search"],
   run: ["실행", "play"],
   login: ["로그인", "enter"],
