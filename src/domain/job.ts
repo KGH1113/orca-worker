@@ -79,5 +79,5 @@ export function verdictOf(outcome: JobOutcome): Verdict {
 
 /** True when orca certainly did not run, so a consumed approval can be put back. */
 export function certainlyNotRun(outcome: JobOutcome): boolean {
-  return outcome.kind === "not_sent" || outcome.kind === "expired";
+  return outcome.kind === "not_sent" || outcome.kind === "expired" || outcome.kind === "busy";
 }

@@ -115,10 +115,7 @@ function reportApproval(result: ApprovalResult): number {
       );
     case "not_executed":
       if (result.kept) {
-        return fail(
-          `${result.id}: the agent is not connected; nothing ran and the request is still pending`,
-          1,
-        );
+        return fail(`${result.id}: ${result.error}; nothing ran, the request is still pending`, 1);
       }
       return fail(
         `${result.id}: ${result.error}${result.detail ? ` (${result.detail})` : ""}; nothing ran`,

@@ -1,8 +1,9 @@
 /**
  * Stand-in for `orca`. Each call appends its argv, cwd and visible ORCA_* variable names to
  * $FAKE_ORCA_DIR/calls.jsonl and prints the argv as JSON. $FAKE_ORCA_DIR/behavior.json can change
- * stdout, stderr, the exit code and add a delay or a grandchild process. `terminal show` and
- * `agent show` answer from $FAKE_ORCA_DIR/places.json: id → worktrees as `<repo id>::<path>`.
+ * stdout, stderr, the exit code and add a delay or a grandchild process, for all commands or, under
+ * `commands`, for one of them ("agent wait"). `terminal show` and `agent show` answer from
+ * $FAKE_ORCA_DIR/places.json: id → worktrees as `<repo id>::<path>`.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -13,11 +14,13 @@ interface Behavior {
   exit?: number;
   sleep?: number;
   spawn_child?: boolean;
+  commands?: Record<string, Behavior>;
 }
 
 const state = process.env.FAKE_ORCA_DIR ?? "";
 const argv = process.argv.slice(2);
-const behavior = readState<Behavior>("behavior.json");
+const general = readState<Behavior>("behavior.json");
+const behavior = { ...general, ...general.commands?.[argv.slice(0, 2).join(" ")] };
 const isLookup = (argv[0] === "terminal" || argv[0] === "agent") && argv[1] === "show";
 
 const record: Record<string, unknown> = {

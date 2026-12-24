@@ -15,6 +15,7 @@ describe("approval gate", () => {
   });
   afterAll(() => h.stop());
   afterEach(() => {
+    h.behave({});
     h.resetOrcaCalls();
     h.clockOffsetMs = 0;
   });
@@ -97,6 +98,21 @@ describe("approval gate", () => {
       body: { exit: 0 },
     });
     expect(h.orcaCalls()).toHaveLength(1);
+  });
+
+  test("a request survives an approval that came while the computer was busy", async () => {
+    const id = await requestRm();
+    h.behave({ commands: { "status --json": { sleep: 1 } } });
+    const work = Array.from({ length: 8 }, () => h.run(["status", "--json"]));
+    await until(() => h.orcaCalls().length === 8, 5000, "eight commands");
+    expect(await h.server.approvals.approve(id, "cli")).toMatchObject({
+      status: "not_executed",
+      error: "agent busy",
+      kept: true,
+    });
+    await Promise.all(work);
+    expect((await h.server.approvals.approve(id, "cli")).status).toBe("executed");
+    expect(h.orcaCalls().filter(({ argv }) => (argv as string[])[1] === "rm")).toHaveLength(1);
   });
 
   test("the admin socket is 0600 and serves approve, pending, deny and status", async () => {
