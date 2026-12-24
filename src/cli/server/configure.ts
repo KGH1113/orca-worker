@@ -1,5 +1,9 @@
-/** Commands that create or edit the server config. It holds hashes only, no secrets. */
+/**
+ * Commands that create or edit the server config. It holds hashes of tokens and passphrases; the
+ * only secret in it is the address of the Discord webhook, if there is one.
+ */
 import * as fs from "node:fs";
+import type { NotifySettings } from "../../application/server/settings.ts";
 import {
   MAX_CREDENTIALS,
   MIN_PASSPHRASE_LENGTH,
@@ -14,13 +18,19 @@ import {
   parseServerConfig,
 } from "../../infrastructure/config/server-config.ts";
 import { writePrivateJson } from "../../infrastructure/filesystem/private-json.ts";
+import { LineLogger } from "../../infrastructure/logging/line-logger.ts";
+import { SecretRedactor } from "../../infrastructure/logging/secret-redactor.ts";
 import { tailscaleAddresses } from "../../infrastructure/network/tailscale.ts";
+import {
+  DiscordNotifier,
+  webhookSecrets,
+} from "../../infrastructure/notifications/discord-notifier.ts";
 import { hashPassphrase } from "../../infrastructure/security/argon2-passphrases.ts";
 import { AdminClient } from "../../interfaces/admin/admin-client.ts";
 import { sha256Hex } from "../../shared/crypto.ts";
 import { errorMessage } from "../../shared/failure.ts";
 import { isRecord } from "../../shared/json.ts";
-import { type Command, type CommandInput, flagOption } from "../command.ts";
+import { type Command, type CommandInput, flagOption, stringOption } from "../command.ts";
 import { fail, promptSecret, readLine, serverConfigPath } from "../io.ts";
 
 export const init: Command = {
@@ -172,6 +182,71 @@ export const hashPassphraseCommand: Command = {
       document.dashboard = { ...dashboard, passphrase_hash: hash };
       return "stored dashboard.passphrase_hash";
     });
+  },
+};
+
+export const setWebhook: Command = {
+  name: "set-webhook",
+  side: "server",
+  summary: "announce approval requests through a Discord webhook (asks for its URL)",
+  options: {
+    stdin: { type: "boolean" },
+    mention: { type: "string" },
+    dashboard: { type: "string" },
+  },
+  async run(input) {
+    if (input.args.length > 0) {
+      return fail(
+        "the URL is a secret and is not taken as an argument; run set-webhook without it",
+      );
+    }
+    const url = await (flagOption(input, "stdin")
+      ? readLine()
+      : promptSecret("Discord webhook URL: "));
+    return editServerConfig(input, (document) => {
+      const previous = isRecord(document.notify) ? document.notify : {};
+      const mention = stringOption(input, "mention");
+      const dashboard = stringOption(input, "dashboard");
+      document.notify = {
+        ...previous,
+        discord_webhook: url.trim(),
+        ...(mention === undefined ? {} : { mention_user_id: mention }),
+        ...(dashboard === undefined ? {} : { dashboard_url: dashboard }),
+      };
+      return "stored the webhook; try it with `orca-worker test-webhook`";
+    });
+  },
+};
+
+export const removeWebhook: Command = {
+  name: "remove-webhook",
+  side: "server",
+  summary: "stop announcing approval requests",
+  run: (input) =>
+    editServerConfig(input, (document) => {
+      if (document.notify === undefined) throw new Error("no webhook is configured");
+      delete document.notify;
+      return "removed the webhook";
+    }),
+};
+
+export const testWebhook: Command = {
+  name: "test-webhook",
+  side: "server",
+  summary: "send a test message through the configured webhook",
+  async run(input) {
+    let settings: NotifySettings | null;
+    try {
+      settings = loadServerConfig(serverConfigPath(input)).notify;
+    } catch (error) {
+      return fail(errorMessage(error));
+    }
+    if (!settings) return fail("no webhook is configured; add one with set-webhook", 1);
+    const logger = new LineLogger(new SecretRedactor(() => webhookSecrets(settings)));
+    const notifier = new DiscordNotifier({ settings: () => settings, now: Date.now, logger });
+    if (!(await notifier.test(settings))) return fail("Discord did not take the message", 1);
+    console.log("sent and edited a test message; check the channel");
+    return 0;
   },
 };
 

@@ -14,6 +14,11 @@ import { JsonlAuditLog } from "../infrastructure/audit/jsonl-audit-log.ts";
 import { loadServerConfig } from "../infrastructure/config/server-config.ts";
 import { LineLogger, type LogSink } from "../infrastructure/logging/line-logger.ts";
 import { SecretRedactor } from "../infrastructure/logging/secret-redactor.ts";
+import {
+  DiscordNotifier,
+  type Fetch,
+  webhookSecrets,
+} from "../infrastructure/notifications/discord-notifier.ts";
 import { argon2Passphrases } from "../infrastructure/security/argon2-passphrases.ts";
 import { loadWebAssets } from "../infrastructure/web-assets/load-web-assets.ts";
 import type { AdminStatus } from "../interfaces/admin/admin-api.ts";
@@ -35,12 +40,16 @@ import { Signal } from "../shared/concurrency.ts";
 import { BUILD, VERSION } from "../shared/version.ts";
 
 const SWEEP_INTERVAL_MS = 2000;
+/** How long stopping may take to tell Discord that waiting requests are gone. */
+const LAST_NOTICES_MS = 3000;
 
 export interface ServerOptions {
   readonly now?: () => number;
   readonly timings?: Partial<ProtocolTimings>;
   readonly logSink?: LogSink;
   readonly assets?: WebAssets;
+  /** How notices reach Discord. */
+  readonly fetch?: Fetch;
 }
 
 /** Composition root of the server: the only place where ports meet their implementations. */
@@ -51,6 +60,7 @@ export class ServerApp implements AdminHost {
   private readonly settings: SettingsStore;
   private readonly access: DashboardAccess;
   private readonly auditLog: JsonlAuditLog;
+  private readonly notifier: DiscordNotifier;
   private readonly agents: AgentEndpoint;
   private readonly events: EventStream;
   private readonly http: HttpServer;
@@ -67,7 +77,10 @@ export class ServerApp implements AdminHost {
     const changes = new Signal();
     const changed = changes.emit;
 
-    const redactor = new SecretRedactor(() => this.access.secrets());
+    const redactor = new SecretRedactor(() => [
+      ...this.access.secrets(),
+      ...webhookSecrets(this.settings.current.notify),
+    ]);
     const logger = new LineLogger(redactor, options.logSink);
     const settings = new SettingsStore(initial, loadServerConfig, logger);
     this.logger = logger;
@@ -80,7 +93,22 @@ export class ServerApp implements AdminHost {
     this.gateway = new AgentGateway({ timings, audit, logger, changed });
     const { gateway } = this;
     this.agents = new AgentEndpoint({ gateway, settings, timings, audit, logger });
-    this.approvals = new ApprovalService({ now, jobs: gateway, settings, audit, logger, changed });
+    this.notifier = new DiscordNotifier({
+      settings: () => settings.current.notify,
+      now,
+      logger,
+      fetch: options.fetch,
+    });
+    const { notifier } = this;
+    this.approvals = new ApprovalService({
+      now,
+      jobs: gateway,
+      settings,
+      audit,
+      logger,
+      notifier,
+      changed,
+    });
     const { approvals, access } = this;
     const runCommand = new RunCommand({ jobs: gateway, approvals, settings });
 
@@ -133,6 +161,7 @@ export class ServerApp implements AdminHost {
     await this.http.stop();
     await this.admin.stop();
     this.approvals.dropAll();
+    await this.notifier.settle(LAST_NOTICES_MS);
     this.auditLog.close();
   }
 

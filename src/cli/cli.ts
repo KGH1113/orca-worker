@@ -17,7 +17,10 @@ import {
   init,
   issueToken,
   removeAgent,
+  removeWebhook,
   revokeToken,
+  setWebhook,
+  testWebhook,
 } from "./server/configure.ts";
 import { check, serve } from "./server/lifecycle.ts";
 
@@ -35,6 +38,9 @@ const COMMANDS: readonly Command[] = [
   addAgent,
   removeAgent,
   hashPassphraseCommand,
+  setWebhook,
+  testWebhook,
+  removeWebhook,
   agent,
   agentCheck,
   initAgent,

@@ -8,6 +8,7 @@ import {
   loadServerConfig,
   parseServerConfig,
 } from "../../src/infrastructure/config/server-config.ts";
+import { WEBHOOK_TOKEN, WEBHOOK_URL } from "../support/fake-discord.ts";
 import {
   AGENT_TOKEN,
   agentDocument,
@@ -109,6 +110,55 @@ describe("server config", () => {
       defaultS: 60,
       maxS: 60,
     });
+  });
+
+  test("notices go to a Discord webhook only, and the URL is never quoted", () => {
+    const l = layout();
+    const parse = (notify: unknown) => parseServerConfig(serverDocument(l, { notify })).notify;
+    const dashboard = "http://100.64.0.12:47831/dashboard";
+    expect(parseServerConfig(serverDocument(l)).notify).toBeNull();
+    expect(parse({ discord_webhook: WEBHOOK_URL })).toEqual({
+      webhookUrl: WEBHOOK_URL,
+      mentionUserId: null,
+      dashboardUrl: null,
+    });
+    expect(
+      parse({
+        discord_webhook: WEBHOOK_URL,
+        mention_user_id: "100000000000000001",
+        dashboard_url: dashboard,
+      }),
+    ).toMatchObject({ mentionUserId: "100000000000000001", dashboardUrl: dashboard });
+
+    const urls = [
+      WEBHOOK_URL.replace("https:", "http:"),
+      WEBHOOK_URL.replace("discord.com", "discord.com.example"),
+      WEBHOOK_URL.replace("discord.com", "ptb.discord.com"),
+      WEBHOOK_URL.replace("https://", "https://user@"),
+      WEBHOOK_URL.replace("/webhooks/", "/webhooks/../webhooks/"),
+      `${WEBHOOK_URL}?wait=true`,
+      `${WEBHOOK_URL}/messages/1`,
+      `${WEBHOOK_URL}\n`,
+      "",
+    ];
+    const invalid = [
+      ...urls.map((discord_webhook) => ({ discord_webhook })),
+      {},
+      { discord_webhook: WEBHOOK_URL, mention_user_id: "@everyone" },
+      ...["javascript:alert(1)", "http://u:p@h/", "http://h/?q=1", "http://h/) [x](y", "nope"].map(
+        (dashboard_url) => ({ discord_webhook: WEBHOOK_URL, dashboard_url }),
+      ),
+    ];
+    for (const notify of invalid) {
+      let message = "";
+      try {
+        parse(notify);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toStartWith("notify.");
+      expect(message).not.toContain(WEBHOOK_TOKEN);
+    }
   });
 
   test("the file must be ours and 0600, and parse errors do not quote its content", () => {

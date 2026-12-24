@@ -11,6 +11,7 @@ import { ServerApp } from "../../src/bootstrap/server-app.ts";
 import { COMMANDS_HASH } from "../../src/domain/argv/command-table.ts";
 import { parseAgentConfig } from "../../src/infrastructure/config/agent-config.ts";
 import { loadServerConfig } from "../../src/infrastructure/config/server-config.ts";
+import type { Fetch } from "../../src/infrastructure/notifications/discord-notifier.ts";
 import { PROTOCOL_VERSION } from "../../src/interfaces/agent-link/protocol.ts";
 import type { ProtocolTimings } from "../../src/interfaces/agent-link/timings.ts";
 import { sha256Hex } from "../../src/shared/crypto.ts";
@@ -158,6 +159,8 @@ export interface HarnessOptions {
   /** Agent config overrides, or false to start without an agent. */
   agent?: Record<string, unknown> | false;
   timings?: Partial<ProtocolTimings>;
+  /** Stands in for Discord. */
+  fetch?: Fetch;
 }
 
 /** A server plus an agent connected to it. */
@@ -184,6 +187,7 @@ export class Harness {
       now: () => Date.now() + harness.clockOffsetMs,
       timings: harness.timings,
       logSink: (line) => harness.logs.push(line),
+      fetch: options.fetch,
     });
     await harness.server.start();
     harness.baseUrl = `http://127.0.0.1:${harness.server.port}`;

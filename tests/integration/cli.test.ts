@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { findCredential } from "../../src/application/server/credentials.ts";
 import { loadServerConfig } from "../../src/infrastructure/config/server-config.ts";
+import { WEBHOOK_TOKEN, WEBHOOK_URL } from "../support/fake-discord.ts";
 import {
   agentDocument,
   BUN,
@@ -157,6 +158,50 @@ describe("CLI processes", () => {
     expect(runCli(["revoke-token", "caller", "--config", config]).exitCode).toBe(1);
     expect(findCredential(issued.stdout, loadServerConfig(config).tokens)).toBeUndefined();
     expect(loadServerConfig(config).tokens.map((token) => token.label)).toEqual(["caller-2"]);
+  });
+
+  test("the webhook URL goes in through stdin, is never echoed and comes out again", () => {
+    const l = layout();
+    const config = path.join(l.dir, "cfg", "config.json");
+    expect(runCli(["init", "--config", config]).exitCode).toBe(0);
+    const notify = () => loadServerConfig(config).notify;
+    const set = (stdin: string, ...options: string[]) => {
+      const done = runCli(["set-webhook", "--stdin", ...options, "--config", config], stdin);
+      expect(done.stdout + done.stderr).not.toContain(WEBHOOK_TOKEN);
+      return done;
+    };
+
+    const dashboard = "http://100.64.0.12:47831/dashboard";
+    expect(set(`${WEBHOOK_URL}\n`, "--dashboard", dashboard).exitCode).toBe(0);
+    expect(notify()).toEqual({
+      webhookUrl: WEBHOOK_URL,
+      mentionUserId: null,
+      dashboardUrl: dashboard,
+    });
+    // Options add to what is there; a bad value changes nothing.
+    expect(set(WEBHOOK_URL, "--mention", "100000000000000001").exitCode).toBe(0);
+    expect(notify()).toMatchObject({
+      mentionUserId: "100000000000000001",
+      dashboardUrl: dashboard,
+    });
+    expect(set(WEBHOOK_URL, "--mention", "someone").exitCode).toBe(1);
+    expect(set(WEBHOOK_URL.replace("discord.com", "example.com")).exitCode).toBe(1);
+    expect(notify()).toMatchObject({ mentionUserId: "100000000000000001" });
+    expect(fs.statSync(config).mode & 0o777).toBe(0o600);
+
+    const check = runCli(["check", "--config", config]);
+    expect(check.stdout).toMatch(/notices +on/);
+    expect(check.stdout).not.toContain(WEBHOOK_TOKEN);
+
+    // An argument would end up in the shell history.
+    const argument = runCli(["set-webhook", WEBHOOK_URL, "--config", config]);
+    expect(argument.exitCode).toBe(2);
+    expect(argument.stderr).not.toContain(WEBHOOK_TOKEN);
+
+    expect(runCli(["remove-webhook", "--config", config]).exitCode).toBe(0);
+    expect(notify()).toBeNull();
+    expect(runCli(["remove-webhook", "--config", config]).exitCode).toBe(1);
+    expect(runCli(["test-webhook", "--config", config])).toMatchObject({ exitCode: 1, stdout: "" });
   });
 
   test("an agent is registered, rotated and removed without its token leaving the machine", () => {

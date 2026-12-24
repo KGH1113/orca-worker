@@ -7,6 +7,14 @@ export interface TimeoutSettings {
   readonly maxS: number;
 }
 
+/** Where to announce requests that wait for an approval. */
+export interface NotifySettings {
+  /** A secret: whoever has the URL can write to the channel. */
+  readonly webhookUrl: string;
+  readonly mentionUserId: string | null;
+  readonly dashboardUrl: string | null;
+}
+
 export interface ServerSettings {
   /** File the settings came from. */
   readonly path: string;
@@ -20,6 +28,8 @@ export interface ServerSettings {
   readonly auditPath: string;
   readonly adminSocket: string;
   readonly timeout: TimeoutSettings;
+  /** Null when approval requests are not announced. */
+  readonly notify: NotifySettings | null;
   readonly verifyTailscale: boolean;
 }
 

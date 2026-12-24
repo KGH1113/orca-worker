@@ -7,6 +7,7 @@ import { randomHex } from "../../shared/crypto.ts";
 import { clip } from "../../shared/text.ts";
 import { timestamp } from "../../shared/time.ts";
 import type { JobDispatcher } from "../ports/agent-link.ts";
+import type { ApprovalEnding, ApprovalNotifier } from "../ports/approval-notifier.ts";
 import type { AuditTrail } from "../ports/audit.ts";
 import type { Clock } from "../ports/clock.ts";
 import type { Logger } from "../ports/logger.ts";
@@ -60,6 +61,7 @@ interface ApprovalServiceDeps {
   readonly settings: SettingsSource;
   readonly audit: AuditTrail;
   readonly logger: Logger;
+  readonly notifier: ApprovalNotifier;
   /** Called whenever the list of pending items changed. */
   readonly changed: () => void;
 }
@@ -96,9 +98,10 @@ export class ApprovalService implements ApprovalDesk {
     });
     if (outcome.kind !== "checked") return { status: "refused", outcome };
     if (this.queue.full) return { status: "full" };
-    const { id } = this.queue.add({ argv, requestedBy, requestedTimeoutS });
+    const item = this.queue.add({ argv, requestedBy, requestedTimeoutS });
     this.deps.changed();
-    return { status: "pending", id };
+    this.deps.notifier.waiting(item);
+    return { status: "pending", id: item.id };
   }
 
   /** Runs the stored argv exactly once. Called only for a human. */
@@ -120,6 +123,7 @@ export class ApprovalService implements ApprovalDesk {
     if (refusal) {
       const failure = { error: refusal.code, detail: refusal.detail };
       this.deps.audit.record("denied", { ...describe(item), approver, ...failure });
+      this.deps.notifier.ended(item, { kind: "refused", approver });
       return notExecuted(item, failure, false);
     }
 
@@ -131,6 +135,7 @@ export class ApprovalService implements ApprovalDesk {
     });
     const kept = certainlyNotRun(outcome) && this.queue.restore(item);
     if (kept) this.deps.changed();
+    else this.deps.notifier.ended(item, endingOf(outcome, approver));
     this.recordOutcome(item, approver, outcome);
     return toResult(item, outcome, kept);
   }
@@ -140,6 +145,7 @@ export class ApprovalService implements ApprovalDesk {
     if (!item) return { status: "not_found", id };
     this.deps.audit.record("denied", { ...describe(item), approver });
     this.deps.logger.info(`deny ${item.id} by ${approver}`);
+    this.deps.notifier.ended(item, { kind: "denied", approver });
     this.deps.changed();
     return { status: "denied", id, argv: item.argv };
   }
@@ -150,13 +156,17 @@ export class ApprovalService implements ApprovalDesk {
     for (const item of expired) {
       this.deps.audit.record("expired", describe(item));
       this.deps.logger.info(`expired ${item.id}`);
+      this.deps.notifier.ended(item, { kind: "expired" });
     }
     if (expired.length > 0) this.deps.changed();
   }
 
   /** On shutdown: pending items live in memory only and are dropped, not executed. */
   dropAll(): void {
-    for (const item of this.queue.clear()) this.deps.audit.record("dropped", describe(item));
+    for (const item of this.queue.clear()) {
+      this.deps.audit.record("dropped", describe(item));
+      this.deps.notifier.ended(item, { kind: "dropped" });
+    }
   }
 
   list(): PendingView[] {
@@ -204,6 +214,13 @@ function revalidate(item: PendingApproval): RejectedError | undefined {
     if (error instanceof RejectedError) return error;
     throw error;
   }
+}
+
+function endingOf(outcome: JobOutcome, approver: Approver): ApprovalEnding {
+  if (outcome.kind === "lost" || outcome.kind === "timeout") return { kind: "unclear", approver };
+  const { report } = verdictOf(outcome);
+  if (!report) return { kind: "refused", approver };
+  return { kind: report.ok ? "done" : "failed", approver };
 }
 
 function notExecuted(

@@ -31,6 +31,32 @@ const portSchema = z
   .refine((port) => port === 0 || (port >= 1024 && port <= 65535), "must be between 1024 and 65535")
   .refine((port) => !RESERVED_PORTS.includes(port), "is reserved for orca serve");
 
+/** The address Discord hands out, and nothing that merely looks like it. */
+const WEBHOOK_URL = /^https:\/\/discord\.com\/api\/webhooks\/\d{17,20}\/[A-Za-z0-9_-]{60,100}$/;
+
+const notifySchema = z
+  .strictObject({
+    discord_webhook: z
+      .string()
+      .regex(
+        WEBHOOK_URL,
+        "must be a webhook URL that starts with https://discord.com/api/webhooks/",
+      ),
+    mention_user_id: z
+      .string()
+      .regex(/^\d{17,20}$/, "must be a Discord user id")
+      .optional(),
+    dashboard_url: z
+      .string()
+      .refine(isPlainWebUrl, "must be an http(s) URL without credentials, query or fragment")
+      .optional(),
+  })
+  .transform((raw) => ({
+    webhookUrl: raw.discord_webhook,
+    mentionUserId: raw.mention_user_id ?? null,
+    dashboardUrl: raw.dashboard_url ?? null,
+  }));
+
 const serverConfigSchema = z
   .strictObject({
     bind: z.array(addressSchema).min(1).default(["127.0.0.1"]),
@@ -59,6 +85,7 @@ const serverConfigSchema = z
         max_s: intInRange(1, TIMEOUT_MAX_S).default(TIMEOUT_MAX_S),
       })
       .prefault({}),
+    notify: notifySchema.optional(),
     verify_tailscale: z.boolean().default(true),
   })
   .superRefine((raw, ctx) => {
@@ -85,8 +112,16 @@ const serverConfigSchema = z
       defaultS: raw.timeout.default_s ?? Math.min(TIMEOUT_DEFAULT_S, raw.timeout.max_s),
       maxS: raw.timeout.max_s,
     },
+    notify: raw.notify ?? null,
     verifyTailscale: raw.verify_tailscale,
   }));
+
+/** It goes into a Markdown link, so characters that end one are refused as well. */
+function isPlainWebUrl(value: string): boolean {
+  if (value.length > 200 || /[\s()<>[\]]/.test(value) || !URL.canParse(value)) return false;
+  const { protocol, username, password, search, hash } = new URL(value);
+  return /^https?:$/.test(protocol) && !username && !password && !search && !hash;
+}
 
 function toCredential({ label, sha256 }: z.output<typeof credentialSchema>): Credential {
   return { label, digest: Buffer.from(sha256, "hex") };

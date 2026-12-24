@@ -37,7 +37,8 @@ export const serve: Command = {
     );
     logger.info(
       `tokens=${labels(config.tokens)} agents=${labels(config.agents)} commands=${COMMANDS_HASH} ` +
-        `dashboard=${config.dashboard.passphraseHash ? "on" : "off"}`,
+        `dashboard=${config.dashboard.passphraseHash ? "on" : "off"} ` +
+        `notices=${config.notify ? "on" : "off"}`,
     );
     if (config.tokens.length === 0) {
       logger.warn("no caller tokens; /run answers 401 until `issue-token` creates one");
@@ -79,6 +80,7 @@ export const check: Command = {
       console.log(`  ${agent.label} from ${agent.allowFrom.join(", ")}`);
     console.log(`commands       ${COMMANDS_HASH}`);
     console.log(`dashboard      ${config.dashboard.passphraseHash ? "on" : "off"}`);
+    console.log(`notices        ${config.notify ? "on" : "off (add them with `set-webhook`)"}`);
     console.log(`audit log      ${config.auditPath}`);
     console.log(`admin socket   ${config.adminSocket}`);
     return 0;
