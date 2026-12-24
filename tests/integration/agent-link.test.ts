@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { PROTOCOL_VERSION } from "../../src/interfaces/agent-link/protocol.ts";
 import { AGENT_TOKEN, cleanup, Harness, rawAgent, TOKEN, until } from "../support/harness.ts";
 
 afterAll(cleanup);
@@ -91,7 +92,9 @@ describe("server ↔ agent connection", () => {
     const h = await Harness.start({ agent: false, timings: { helloTimeoutMs: 200 } });
     try {
       const port = h.server.port;
-      expect((await rawAgent(port, AGENT_TOKEN, { v: 2 }).closed).code).toBe(4002);
+      expect((await rawAgent(port, AGENT_TOKEN, { v: PROTOCOL_VERSION - 1 }).closed).code).toBe(
+        4002,
+      );
       expect(
         (await rawAgent(port, AGENT_TOKEN, { commands_hash: `sha256:${"0".repeat(64)}` }).closed)
           .code,

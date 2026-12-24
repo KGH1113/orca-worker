@@ -33,12 +33,17 @@ export class DashboardApi {
   }
 
   /** 404 still carries a result: the request expired or was already handled. */
-  async approve(id: string, csrf: string): Promise<ApprovalResult> {
-    return read(await post("approve", { id }, csrf), 404);
+  async approve(id: string, csrf: string, grant = false): Promise<ApprovalResult> {
+    return read(await post("approve", grant ? { id, grant } : { id }, csrf), 404);
   }
 
   async deny(id: string, csrf: string): Promise<DenyResult> {
     return read(await post("deny", { id }, csrf), 404);
+  }
+
+  /** 404 means it had ended already, which is what was wanted. */
+  async endGrant(label: string, csrf: string): Promise<void> {
+    await read(await post("end-grant", { label }, csrf), 404);
   }
 }
 

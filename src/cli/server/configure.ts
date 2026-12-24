@@ -1,9 +1,10 @@
 /**
  * Commands that create or edit the server config. It holds hashes of tokens and passphrases; the
- * only secret in it is the address of the Discord webhook, if there is one.
+ * only secrets in it are the address of the Discord webhook and the relay token, if there are any.
  */
 import * as fs from "node:fs";
 import type { NotifySettings } from "../../application/server/settings.ts";
+import { ACCESS_LEVELS, type Access } from "../../domain/access.ts";
 import {
   MAX_CREDENTIALS,
   MIN_PASSPHRASE_LENGTH,
@@ -64,14 +65,22 @@ export const init: Command = {
   },
 };
 
+/** What `full` gives away, said wherever a token gets it. */
+const FULL_MEANS =
+  "full: this token starts agents and types into terminals without asking; only `worktree rm` still waits";
+
 export const issueToken: Command = {
   name: "issue-token",
   side: "server",
   args: "<label>",
-  summary: "create a caller token: written to stdout once (pipe only), kept as a hash",
+  summary: "create a caller token (access: ask): stdout once (pipe only), kept as a hash",
+  options: { access: { type: "string" } },
   async run(input) {
     const label = input.args[0];
-    if (!label) return fail("usage: orca-worker issue-token <label>");
+    const access = stringOption(input, "access") ?? "ask";
+    if (!label || !isAccess(access)) {
+      return fail(`usage: orca-worker issue-token <label> [--access ${ACCESS_LEVELS.join("|")}]`);
+    }
     if (process.stdout.isTTY) {
       return fail(
         "the token is not printed to a terminal; pipe it into a clipboard, a secret store or " +
@@ -89,13 +98,41 @@ export const issueToken: Command = {
         if (tokens.length >= MAX_CREDENTIALS) {
           throw new Error(`at most ${MAX_CREDENTIALS} tokens; remove one first with revoke-token`);
         }
-        document.tokens = [...tokens, { label, sha256: sha256Hex(token) }];
-        return `issued a token for ${label}`;
+        document.tokens = [...tokens, { label, sha256: sha256Hex(token), access }];
+        return `issued a token for ${label} (access: ${access})`;
       },
       console.error,
     );
-    if (code === 0) process.stdout.write(token);
-    return code;
+    if (code !== 0) return code;
+    if (access === "full") console.error(FULL_MEANS);
+    process.stdout.write(token);
+    return 0;
+  },
+};
+
+export const setAccess: Command = {
+  name: "set-access",
+  side: "server",
+  args: `<label> <${ACCESS_LEVELS.join("|")}>`,
+  summary: "change what a caller token may do without asking",
+  async run(input) {
+    const [label, access] = input.args;
+    if (!label || !access || !isAccess(access) || input.args.length > 2) {
+      return fail(`usage: orca-worker set-access <label> <${ACCESS_LEVELS.join("|")}>`);
+    }
+    let raised = false;
+    const code = await editServerConfig(input, (document) => {
+      const tokens = entriesOf(document.tokens);
+      const entry = tokens.find((candidate) => candidate.label === label);
+      if (!entry) throw new Error(`nothing is registered as ${label}`);
+      // A token without the field is from before access levels and has full access.
+      raised = access === "full" && (entry.access ?? "full") !== "full";
+      document.tokens = tokens.map((token) => (token === entry ? { ...token, access } : token));
+      return `${label} now has ${access} access`;
+    });
+    if (code !== 0) return code;
+    if (raised) console.log(FULL_MEANS);
+    return 0;
   },
 };
 
@@ -250,7 +287,58 @@ export const testWebhook: Command = {
   },
 };
 
+export const setRelay: Command = {
+  name: "set-relay",
+  side: "server",
+  args: "--url <url>",
+  summary: "link the relay (asks for its token; --generate makes one and prints its SHA-256)",
+  options: { url: { type: "string" }, stdin: { type: "boolean" }, generate: { type: "boolean" } },
+  async run(input) {
+    if (input.args.length > 0) {
+      return fail("the token is a secret and is not taken as an argument; see set-relay --url");
+    }
+    const url = stringOption(input, "url");
+    const generate = flagOption(input, "generate");
+    const stdin = flagOption(input, "stdin");
+    if (!url || (generate && stdin)) {
+      return fail("usage: orca-worker set-relay --url <url> [--generate | --stdin]");
+    }
+    let token: string;
+    if (generate) token = createToken();
+    else token = (await (stdin ? readLine() : promptSecret("relay token: "))).trim();
+    const code = await editServerConfig(
+      input,
+      (document) => {
+        document.relay = { url, token };
+        return "stored the relay link";
+      },
+      generate ? console.error : console.log,
+    );
+    if (code === 0 && generate) {
+      console.error("set this SHA-256 as ORCA_LINK_SHA256 on the relay:");
+      process.stdout.write(sha256Hex(token));
+    }
+    return code;
+  },
+};
+
+export const removeRelay: Command = {
+  name: "remove-relay",
+  side: "server",
+  summary: "unlink the relay",
+  run: (input) =>
+    editServerConfig(input, (document) => {
+      if (document.relay === undefined) throw new Error("no relay is configured");
+      delete document.relay;
+      return "removed the relay";
+    }),
+};
+
 type Entry = Record<string, unknown>;
+
+function isAccess(value: string): value is Access {
+  return (ACCESS_LEVELS as readonly string[]).includes(value);
+}
 
 function entriesOf(list: unknown): Entry[] {
   return Array.isArray(list) ? list.filter(isRecord) : [];

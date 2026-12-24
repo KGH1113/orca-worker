@@ -58,6 +58,43 @@ describe("addresses", () => {
 });
 
 describe("server config", () => {
+  test("a token without an access level keeps full access, and an unknown level is refused", () => {
+    const l = layout();
+    const parse = (entry: object) =>
+      parseServerConfig(serverDocument(l, { tokens: [entry] })).tokens[0]?.access;
+    const entry = credential("primary", TOKEN);
+    expect(parse(entry)).toBe("full");
+    for (const access of ["read", "ask", "full"] as const)
+      expect(parse({ ...entry, access })).toBe(access);
+    for (const access of ["", "admin", "FULL", null, true]) {
+      expect(() => parse({ ...entry, access })).toThrow(ConfigError);
+    }
+  });
+
+  test("the relay link needs an encrypted or local address and a long token", () => {
+    const l = layout();
+    const token = "t".repeat(43);
+    const parse = (relay: object) => parseServerConfig(serverDocument(l, { relay })).relay;
+    expect(parseServerConfig(serverDocument(l)).relay).toBeNull();
+    for (const url of ["https://relay.example.com", "http://127.0.0.1:8787"]) {
+      expect(parse({ url, token })).toEqual({ url, token });
+    }
+    const refused = [
+      "http://relay.example.com",
+      "http://localhost:8787",
+      "http://100.64.0.12:8787",
+      "https://relay.example.com/",
+      "https://relay.example.com/path",
+      "https://user:pass@relay.example.com",
+      "https://relay.example.com?a=1",
+      "relay.example.com",
+    ];
+    for (const url of refused) expect(() => parse({ url, token })).toThrow(ConfigError);
+    for (const bad of ["short", `${token} `, "a".repeat(129)]) {
+      expect(() => parse({ url: "https://relay.example.com", token: bad })).toThrow(ConfigError);
+    }
+  });
+
   test("refuses unsafe binds, reserved ports, raw or duplicate tokens and unknown keys", () => {
     const l = layout();
     const invalid: Record<string, unknown>[] = [

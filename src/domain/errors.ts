@@ -23,7 +23,11 @@ export const ErrorCode = {
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 
-export const REJECT_CODES = [ErrorCode.verbNotAllowed, ErrorCode.argumentNotAllowed] as const;
+export const REJECT_CODES = [
+  ErrorCode.verbNotAllowed,
+  ErrorCode.argumentNotAllowed,
+  ErrorCode.forbidden,
+] as const;
 export type RejectCode = (typeof REJECT_CODES)[number];
 
 /** Invalid configuration. The process refuses to start, or a reload keeps the previous config. */

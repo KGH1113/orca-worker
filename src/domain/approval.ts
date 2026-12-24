@@ -1,10 +1,16 @@
-import { MAX_PENDING, PENDING_TTL_S } from "./limits.ts";
+import { MAX_PENDING, MAX_PENDING_PER_TOKEN, PENDING_TTL_S } from "./limits.ts";
 
-export const PENDING_ID_PATTERN = /^rm-[0-9a-f]{4}$/;
+/** `rm-` for what a person always decides, `do-` for what a token has to ask for. */
+export const PENDING_ID_PATTERN = /^(?:rm|do)-[0-9a-f]{4}$/;
 
 /** The only parties that can approve. Worker tokens are deliberately not among them. */
-export const APPROVERS = ["cli", "dashboard"] as const;
+export const APPROVERS = ["cli", "dashboard", "discord"] as const;
 export type Approver = (typeof APPROVERS)[number];
+
+export interface ApproveOptions {
+  /** The person also allows whatever else this token asks for, for GRANT_TTL_S. Never covers gated commands. */
+  readonly grant?: boolean;
+}
 
 /** Proof of a human decision that travels with the job to the agent. */
 export interface Approval {
@@ -16,6 +22,8 @@ export interface Approval {
 export interface PendingApproval {
   readonly id: string;
   readonly argv: readonly string[];
+  /** The repo and workspace it is about, as far as the agent could tell. */
+  readonly place: string | null;
   readonly requestedBy: string;
   readonly requestedTimeoutS: number | null;
   readonly createdAt: number;
@@ -31,24 +39,29 @@ export class ApprovalQueue {
 
   constructor(
     private readonly now: () => number,
-    private readonly newId: () => string,
+    private readonly newId: (argv: readonly string[]) => string,
   ) {}
 
   get size(): number {
     return this.items.size;
   }
 
-  get full(): boolean {
-    return this.items.size >= MAX_PENDING;
+  /** Whether this token has to wait before it may ask for more. */
+  fullFor(requestedBy: string): boolean {
+    const own = this.list().filter((item) => item.requestedBy === requestedBy);
+    return this.items.size >= MAX_PENDING || own.length >= MAX_PENDING_PER_TOKEN;
   }
 
-  add(request: Pick<PendingApproval, "argv" | "requestedBy" | "requestedTimeoutS">) {
+  add(
+    request: Pick<PendingApproval, "argv" | "place" | "requestedBy" | "requestedTimeoutS">,
+  ): PendingApproval {
     const createdAt = this.now();
-    let id = this.newId();
-    while (this.items.has(id)) id = this.newId();
+    let id = this.newId(request.argv);
+    while (this.items.has(id)) id = this.newId(request.argv);
     const item: PendingApproval = {
       id,
       argv: [...request.argv],
+      place: request.place,
       requestedBy: request.requestedBy,
       requestedTimeoutS: request.requestedTimeoutS,
       createdAt,
@@ -87,6 +100,13 @@ export class ApprovalQueue {
     const expired = [...this.items.values()].filter((item) => !this.isLive(item));
     for (const item of expired) this.items.delete(item.id);
     return expired;
+  }
+
+  /** Takes out what one token asked for. */
+  removeOf(requestedBy: string): PendingApproval[] {
+    const items = [...this.items.values()].filter((item) => item.requestedBy === requestedBy);
+    for (const item of items) this.items.delete(item.id);
+    return items;
   }
 
   clear(): PendingApproval[] {

@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
+import type { Access } from "../../src/domain/access.ts";
 import { COMMANDS, type CommandSpec } from "../../src/domain/argv/command-table.ts";
 import { helpText } from "../../src/domain/argv/help.ts";
 import { RejectedError } from "../../src/domain/errors.ts";
 
 const LIMITS = { defaultS: 60, maxS: 90 };
-const help = (...words: string[]) => helpText(words, LIMITS);
+const help = (...words: string[]) => helpText(words, LIMITS, "full");
+const helpFor = (access: Access, ...words: string[]) => helpText(words, LIMITS, access);
+const ACTING = "worktree create, worktree set, worktree rm, terminal send, terminal close";
 
 test("the overview has every command with every flag, and what is required stands out", () => {
   const lines = help().split("\n");
@@ -40,4 +43,30 @@ test("one command or a whole verb can be asked for, in one word or several", () 
   for (const words of [["nope"], ["agent", "hooks"], ["age"], ["constructor"]]) {
     expect(() => help(...words)).toThrow(RejectedError);
   }
+});
+
+test("a token that has to ask learns which commands wait, and not to send them again", () => {
+  const text = helpFor("ask");
+  expect(text).toContain(`This token has to ask: ${ACTING}, agent launch, agent send answer 202`);
+  expect(text).toContain("A person may allow all but worktree rm for 60 minutes");
+  expect(text).toContain("After a 202, do not send it again");
+  expect(help()).toContain("After a 202, do not send it again");
+  expect(help()).not.toContain("has to ask");
+
+  expect(helpFor("ask", "agent", "send")).toContain("Answered with 202");
+  expect(helpFor("ask", "agent", "send")).toContain("unless a person has allowed this token");
+  expect(helpFor("ask", "worktree", "rm")).toContain("Answered with 202");
+  expect(helpFor("ask", "worktree", "rm")).not.toContain("unless a person");
+  expect(helpFor("ask", "agent", "list")).not.toContain("202");
+  expect(help("agent", "send")).not.toContain("202");
+});
+
+test("a token that can only read is told that the rest is forbidden", () => {
+  const text = helpFor("read");
+  expect(text).toContain(
+    `This token can only read: ${ACTING}, agent launch, agent send answer 403`,
+  );
+  expect(text).not.toContain("202");
+  expect(helpFor("read", "worktree", "rm")).toContain("403 forbidden");
+  expect(helpFor("read", "agent", "read")).not.toContain("403");
 });

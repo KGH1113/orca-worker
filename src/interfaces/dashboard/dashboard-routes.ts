@@ -8,6 +8,7 @@ import type { AuditTrail } from "../../application/ports/audit.ts";
 import type { Redactor } from "../../application/ports/redactor.ts";
 import type { WebAssets } from "../../application/ports/web-assets.ts";
 import type { ApprovalDesk, ApprovalResult } from "../../application/server/approval-service.ts";
+import type { GrantDesk } from "../../application/server/consent.ts";
 import type { DashboardAccess } from "../../application/server/dashboard-access.ts";
 import type { Session } from "../../application/server/session-store.ts";
 import { PENDING_ID_PATTERN } from "../../domain/approval.ts";
@@ -27,10 +28,14 @@ const MAX_OUTPUT_CHARS = 4000;
 
 const loginSchema = z.strictObject({ passphrase: z.string().max(1024) });
 const idSchema = z.strictObject({ id: z.string().regex(PENDING_ID_PATTERN) });
+/** `grant`: this token may act for an hour without asking again. */
+const approveSchema = idSchema.extend({ grant: z.boolean().optional() });
+const grantSchema = z.strictObject({ label: z.string().max(32) });
 
 interface DashboardDeps {
   readonly access: DashboardAccess;
   readonly approvals: ApprovalDesk;
+  readonly grants: GrantDesk;
   readonly events: EventStream;
   readonly snapshot: () => string;
   readonly assets: WebAssets;
@@ -40,7 +45,7 @@ interface DashboardDeps {
 }
 
 export function dashboardRoutes(deps: DashboardDeps): RouteModule {
-  const { access, approvals, events, assets, audit, responder } = deps;
+  const { access, approvals, grants, events, assets, audit, responder } = deps;
   const page = new DashboardPage(assets);
   const guard = new SessionGuard(access, responder);
 
@@ -147,10 +152,10 @@ export function dashboardRoutes(deps: DashboardDeps): RouteModule {
         events.prune();
         return rawJson(bootJson(deps, undefined), { "set-cookie": guard.cookie("", 0) });
       }),
-      write("approve", idSchema, async ({ id }, context) => {
+      write("approve", approveSchema, async ({ id, grant }, context) => {
         // An approved command can take a while; keep the connection open.
         context.keepOpen();
-        const result = await approvals.approve(id, "dashboard");
+        const result = await approvals.approve(id, "dashboard", { grant });
         const missing =
           result.status === "not_executed" && result.error === ErrorCode.pendingNotFound;
         return rawJson(
@@ -162,6 +167,10 @@ export function dashboardRoutes(deps: DashboardDeps): RouteModule {
       write("deny", idSchema, async ({ id }) => {
         const result = approvals.deny(id, "dashboard");
         return responder.json(result.status === "denied" ? 200 : 404, result);
+      }),
+      write("end-grant", grantSchema, async ({ label }) => {
+        const ended = grants.end(label, "dashboard");
+        return responder.json(ended ? 200 : 404, { ok: ended });
       }),
     ],
   };

@@ -3,6 +3,7 @@ import type { BootState, Snapshot } from "../../src/interfaces/dashboard/contrac
 import {
   AGENT_TOKEN,
   cleanup,
+  credential,
   expectNoSecrets,
   Harness,
   type HarnessOptions,
@@ -253,6 +254,60 @@ describe("access", () => {
     expect((await tab.post("deny", { id })).status).toBe(404);
     expect(h.orcaCalls()).toHaveLength(0);
   });
+});
+
+describe("asking before acting", () => {
+  const asking = { server: { tokens: [{ ...credential("arlo", TOKEN), access: "ask" }] } };
+  const create = (name: string) => [
+    ...["worktree", "create", "--repo", "id:repo-1", "--name", name, "--prompt", "고쳐 주세요"],
+  ];
+
+  test("a card carries the place, and allowing once allows only that", () =>
+    withHarness(asking, async (h) => {
+      const tab = new Tab(h);
+      await tab.login();
+      const events = await tab.events();
+      const id = (await h.run(create("a"))).json.pending as string;
+      await until(() => events.last()?.pending[0]?.id === id, 2000, "pending snapshot");
+      expect(events.last()?.pending[0]).toMatchObject({
+        argv: create("a"),
+        place: "repo",
+        grantable: true,
+        requestedBy: "arlo",
+      });
+      expect((await tab.post("approve", { id })).json.status).toBe("executed");
+      expect((await h.run(create("b"))).status).toBe(202);
+      await events.close();
+    }));
+
+  test("allowing for an hour runs it, lets the token act, and can be ended at once", () =>
+    withHarness(asking, async (h) => {
+      const tab = new Tab(h);
+      await tab.login();
+      const events = await tab.events();
+      const id = (await h.run(create("a"))).json.pending as string;
+      expect((await tab.post("approve", { id, grant: true })).json.status).toBe("executed");
+      await until(() => events.last()?.grants.length === 1, 2000, "grant snapshot");
+      expect(events.last()?.grants[0]).toMatchObject({ label: "arlo", givenBy: "dashboard" });
+      expect(events.last()?.grants[0]?.expiresIn).toBeGreaterThan(3500);
+      expect((await h.run(create("b"))).status).toBe(200);
+      // Deleting is still asked about, and has no hour to give.
+      expect((await h.run(rm(h))).status).toBe(202);
+      await until(() => events.last()?.pending.length === 1, 2000, "removal snapshot");
+      expect(events.last()?.pending[0]?.grantable).toBe(false);
+
+      expect((await tab.post("end-grant", { label: "arlo" }, { "x-csrf-token": "" })).status).toBe(
+        403,
+      );
+      expect((await tab.post("end-grant", { label: "arlo" })).json).toEqual({ ok: true });
+      await until(() => events.last()?.grants.length === 0, 2000, "grant to end");
+      expect((await tab.post("end-grant", { label: "arlo" })).status).toBe(404);
+      expect((await h.run(create("c"))).status).toBe(202);
+      const logged = events.last()?.activity.map(({ event }) => event);
+      expect(logged).toContain("granted");
+      expect(logged).toContain("grant_ended");
+      await events.close();
+    }));
 });
 
 describe("live updates", () => {

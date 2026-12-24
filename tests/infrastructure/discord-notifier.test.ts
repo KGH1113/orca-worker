@@ -22,6 +22,7 @@ function request(id: string, ...flags: string[]): PendingApproval {
   return {
     id,
     argv: ["worktree", "rm", "--worktree", `path:/home/me/orca/workspaces/shop/${id}`, ...flags],
+    place: null,
     requestedBy: "assistant",
     requestedTimeoutS: null,
     createdAt: START,
@@ -94,6 +95,39 @@ describe("messages", () => {
       expect(edit?.body.allowed_mentions).toEqual({ parse: [] });
       expect(discord.requests).toHaveLength(2);
     }
+  });
+
+  test("any other request shows what would be done, as the caller wrote it and as code", async () => {
+    const { discord, notifier } = setup();
+    const text = "[x](http://evil)\n```@everyone";
+    const argv = ["agent", "send", "--id", "a1", "--text", text, "--now"];
+    notifier.waiting({ ...request("do-0004"), argv, place: "shop / wt1" });
+    await notifier.settle(1000);
+    const body = discord.requests[0]?.body;
+    expect(body?.content).toBe("<@100000000000000001> 승인 요청: 에이전트에게 메시지 보내기");
+    const fields = Object.fromEntries(
+      body?.embeds[0]?.fields.map(({ name, value }) => [name, value]) ?? [],
+    );
+    expect(fields).toMatchObject({
+      위치: "`shop / wt1`",
+      "보낼 글": "```\n[x](http://evil)\n'''@everyone\n```",
+      "실행 옵션": "`하던 일에 바로 끼어듭니다`",
+    });
+  });
+
+  test("a long request still fits in one Discord message", async () => {
+    const { discord, notifier } = setup();
+    const long = "x".repeat(3000);
+    const argv = ["worktree", "create", "--repo=id:r", "--name=n", `--prompt=${long}`];
+    argv.push(`--model=${long}`, `--comment=${long}`);
+    notifier.waiting({ ...request("do-0005"), argv, place: long.slice(0, 200) });
+    await notifier.settle(1000);
+    const embed = discord.requests[0]?.body.embeds[0];
+    const size = [embed?.description, embed?.footer?.text].concat(
+      embed?.fields.flatMap(({ name, value }) => [name, value]),
+    );
+    expect(size.join("").length).toBeLessThanOrEqual(6000);
+    for (const { value } of embed?.fields ?? []) expect(value.length).toBeLessThanOrEqual(1024);
   });
 
   test("names from callers stay plain text", async () => {

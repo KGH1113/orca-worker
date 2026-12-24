@@ -7,6 +7,7 @@ import type {
 } from "../../src/interfaces/dashboard/contract.ts";
 import { renderWithTransition } from "../lib/view-transition.ts";
 import { ApiFailure, type DashboardApi } from "./api.ts";
+import { type RunningGrant, runningGrants } from "./grants.ts";
 import {
   type ApprovalRequest,
   answered,
@@ -24,6 +25,7 @@ export interface DashboardState {
   readonly live: boolean;
   readonly agent: Snapshot["agent"];
   readonly requests: readonly ApprovalRequest[];
+  readonly grants: readonly RunningGrant[];
   readonly activity: readonly Activity[];
   /** The request that left the screen for the log last. */
   readonly filed: string | null;
@@ -34,6 +36,7 @@ const SIGNED_OUT: DashboardState = {
   live: true,
   agent: null,
   requests: [],
+  grants: [],
   activity: [],
   filed: null,
 };
@@ -75,11 +78,15 @@ export class DashboardStore {
     }
   };
 
-  readonly decide = async (request: ApprovalRequest, kind: Decision): Promise<void> => {
+  readonly decide = async (
+    request: ApprovalRequest,
+    kind: Decision,
+    grant = false,
+  ): Promise<void> => {
     if (!this.state.requests.includes(request) || !isWaiting(request)) return;
     const pending = decided(request, kind, Date.now());
     this.replace(request, pending);
-    const answer = await this.ask(request.id, kind);
+    const answer = await this.ask(request.id, kind, grant);
     this.replace(pending, answered(pending, answer, this.state.activity));
   };
 
@@ -89,13 +96,34 @@ export class DashboardStore {
     this.update({ requests, filed: request.id }, renderWithTransition);
   };
 
-  private async ask(id: string, kind: Decision): Promise<ApprovalResult | DenyResult | null> {
+  /** False when the server could not be told; the next snapshot shows whether it ended. */
+  readonly endGrant = async (label: string): Promise<boolean> => {
     try {
-      return await this.api[kind](id, this.csrf);
+      await this.api.endGrant(label, this.csrf);
+      return true;
     } catch (error) {
-      if (error instanceof ApiFailure && error.status === 401) void this.refreshSession();
+      this.signedOutBy(error);
+      return false;
+    }
+  };
+
+  private async ask(
+    id: string,
+    kind: Decision,
+    grant: boolean,
+  ): Promise<ApprovalResult | DenyResult | null> {
+    try {
+      return kind === "approve"
+        ? await this.api.approve(id, this.csrf, grant)
+        : await this.api.deny(id, this.csrf);
+    } catch (error) {
+      this.signedOutBy(error);
       return null;
     }
+  }
+
+  private signedOutBy(error: unknown): void {
+    if (error instanceof ApiFailure && error.status === 401) void this.refreshSession();
   }
 
   private replace(old: ApprovalRequest, replacement: ApprovalRequest): void {
@@ -148,6 +176,7 @@ export class DashboardStore {
         view: "signed_in",
         agent: agent?.connectedAt === previous.agent?.connectedAt ? previous.agent : agent,
         requests,
+        grants: runningGrants(previous.grants, snapshot.grants, performance.now()),
         activity: activity.map((row) => {
           const known = rows.get(row.seq);
           return known?.at === row.at ? known : row;

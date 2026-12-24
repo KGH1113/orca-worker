@@ -77,6 +77,7 @@ async function run(context: RequestContext, deps: RunRouteDeps): Promise<Respons
       argv: body.argv,
       timeoutS: body.timeout_s ?? null,
       requestedBy: credential.label,
+      access: credential.access,
     });
     switch (result.status) {
       case "finished":

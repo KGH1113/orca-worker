@@ -1,6 +1,6 @@
 import { errorMessage } from "../../shared/failure.ts";
 import type { Logger } from "../ports/logger.ts";
-import type { AgentCredential, Credential } from "./credentials.ts";
+import type { AgentCredential, CallerCredential } from "./credentials.ts";
 
 export interface TimeoutSettings {
   readonly defaultS: number;
@@ -15,13 +15,20 @@ export interface NotifySettings {
   readonly dashboardUrl: string | null;
 }
 
+/** The relay that asks the owner in a Discord DM and knows what the caller has read. */
+export interface RelaySettings {
+  readonly url: string;
+  /** A secret: proves to the relay that a request comes from this server. */
+  readonly token: string;
+}
+
 export interface ServerSettings {
   /** File the settings came from. */
   readonly path: string;
   readonly bind: readonly string[];
   readonly port: number;
   /** Callers: POST /run, GET /health. */
-  readonly tokens: readonly Credential[];
+  readonly tokens: readonly CallerCredential[];
   /** Agents: GET /agent. */
   readonly agents: readonly AgentCredential[];
   readonly dashboard: { readonly passphraseHash: string; readonly sessionTtlS: number };
@@ -30,6 +37,8 @@ export interface ServerSettings {
   readonly timeout: TimeoutSettings;
   /** Null when approval requests are not announced. */
   readonly notify: NotifySettings | null;
+  /** Null when requests can only be approved here. */
+  readonly relay: RelaySettings | null;
   readonly verifyTailscale: boolean;
 }
 

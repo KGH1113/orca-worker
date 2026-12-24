@@ -5,8 +5,9 @@ import type {
   DenyResult,
   PendingView,
 } from "../../application/server/approval-service.ts";
+import type { GrantView } from "../../application/server/consent.ts";
 
-export type { Activity, ApprovalResult, DenyResult, PendingView };
+export type { Activity, ApprovalResult, DenyResult, GrantView, PendingView };
 
 export const DASHBOARD_PATH = "/dashboard";
 export const DASHBOARD_API = `${DASHBOARD_PATH}/api`;
@@ -17,6 +18,8 @@ export const BOOT_ELEMENT = "boot";
 /** Everything the dashboard shows. Sent with the page and again on every change. */
 export interface Snapshot {
   readonly pending: readonly PendingView[];
+  /** Tokens that may act without asking for now. */
+  readonly grants: readonly GrantView[];
   readonly agent: {
     readonly label: string;
     readonly host: string;

@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { findCredential } from "../../src/application/server/credentials.ts";
 import { loadServerConfig } from "../../src/infrastructure/config/server-config.ts";
+import { sha256Hex } from "../../src/shared/crypto.ts";
 import { WEBHOOK_TOKEN, WEBHOOK_URL } from "../support/fake-discord.ts";
 import {
   agentDocument,
@@ -12,6 +13,7 @@ import {
   credential,
   ENTRY,
   expectNoSecrets,
+  Harness,
   layout,
   serverDocument,
   TOKEN,
@@ -256,4 +258,146 @@ describe("CLI processes", () => {
     expect(loadServerConfig(config).dashboard.passphraseHash).toStartWith("$argon2id$");
     expect(runCli(["hash-passphrase", "--stdin"], "short\n").exitCode).toBe(1);
   });
+
+  test("a new token has to ask unless told otherwise, and set-access changes only that", () => {
+    const l = layout();
+    const config = path.join(l.dir, "cfg", "config.json");
+    expect(runCli(["init", "--config", config]).exitCode).toBe(0);
+    const access = () =>
+      Object.fromEntries(loadServerConfig(config).tokens.map((t) => [t.label, t.access]));
+
+    const asking = runCli(["issue-token", "one", "--config", config]);
+    expect(asking.stderr).toContain("issued a token for one (access: ask)");
+    const reading = runCli(["issue-token", "two", "--access", "read", "--config", config]);
+    expect(reading.stderr).toContain("(access: read)");
+    expect(access()).toEqual({ one: "ask", two: "read" });
+    expect(runCli(["revoke-token", "two", "--config", config]).exitCode).toBe(0);
+    const wrong = runCli(["issue-token", "two", "--access", "admin", "--config", config]);
+    expect(wrong).toMatchObject({ exitCode: 2, stdout: "" });
+    expect(access()).toEqual({ one: "ask" });
+
+    const before = JSON.parse(fs.readFileSync(config, "utf8"));
+    const raised = runCli(["set-access", "one", "full", "--config", config]);
+    expect(raised.exitCode).toBe(0);
+    expect(raised.stdout).toContain("without asking");
+    expect(JSON.parse(fs.readFileSync(config, "utf8"))).toEqual({
+      ...before,
+      tokens: [{ ...before.tokens[0], access: "full" }],
+    });
+    expect(fs.statSync(config).mode & 0o777).toBe(0o600);
+    const lowered = runCli(["set-access", "one", "read", "--config", config]);
+    expect(lowered.stdout).not.toContain("without asking");
+    expect(access()).toEqual({ one: "read" });
+
+    expect(runCli(["set-access", "nobody", "read", "--config", config]).exitCode).toBe(1);
+    expect(runCli(["set-access", "one", "root", "--config", config]).exitCode).toBe(2);
+    expect(runCli(["check", "--config", config]).stdout).toContain("one(read)");
+  });
+
+  test("the relay token stays in the config; --generate prints only its hash", () => {
+    const l = layout();
+    const config = path.join(l.dir, "cfg", "config.json");
+    expect(runCli(["init", "--config", config]).exitCode).toBe(0);
+    const relay = () => loadServerConfig(config).relay;
+    const url = "https://relay.example.com";
+
+    const token = "r".repeat(43);
+    const set = runCli(["set-relay", "--url", url, "--stdin", "--config", config], `${token}\n`);
+    expect(set.exitCode).toBe(0);
+    expect(set.stdout + set.stderr).not.toContain(token);
+    expect(relay()).toEqual({ url, token });
+
+    const generated = runCli(["set-relay", "--url", url, "--generate", "--config", config]);
+    expect(generated.exitCode).toBe(0);
+    const made = relay()?.token as string;
+    expect(made).not.toBe(token);
+    expect(generated.stdout).toBe(sha256Hex(made));
+    expect(generated.stderr).not.toContain(made);
+    expect(fs.statSync(config).mode & 0o777).toBe(0o600);
+
+    // Refusals change nothing and never repeat the token.
+    for (const args of [
+      ["set-relay", token, "--url", url],
+      ["set-relay", "--url", url, "--token", token],
+      ["set-relay", "--url", "http://relay.example.com", "--stdin"],
+      ["set-relay", "--stdin"],
+    ]) {
+      const done = runCli([...args, "--config", config], token);
+      expect(done.exitCode).not.toBe(0);
+      expect(done.stdout + done.stderr).not.toContain(token);
+      expect(relay()?.token).toBe(made);
+    }
+    const failed = runCli(["set-relay", "--url", "nope", "--generate", "--config", config]);
+    expect(failed).toMatchObject({ exitCode: 1, stdout: "" });
+
+    expect(runCli(["remove-relay", "--config", config]).exitCode).toBe(0);
+    expect(relay()).toBeNull();
+    expect(runCli(["remove-relay", "--config", config]).exitCode).toBe(1);
+  });
+
+  test("approve --hour, grants, status and end-grant; a changed token loses its grant", async () => {
+    const asking = (label: string, token: string) => ({
+      ...credential(label, token),
+      access: "ask",
+    });
+    const h = await Harness.start({
+      server: { tokens: [asking("primary", TOKEN), asking("next", TOKEN2)] },
+    });
+    // This process serves the admin socket, so the CLI must not be spawned synchronously.
+    const cli = async (...args: string[]) => {
+      const child = Bun.spawn([BUN, ENTRY, ...args, "--config", h.configFile], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return { stdout, stderr, exitCode };
+    };
+    try {
+      const create = ["worktree", "create", "--repo", "id:repo-1", "--name", "x"];
+      const rm = ["worktree", "rm", "--worktree", `path:${h.l.worktree}`];
+      const removal = (await h.run(rm)).json.pending as string;
+      const refused = await cli("approve", removal, "--hour");
+      expect(refused.exitCode).toBe(2);
+      expect(refused.stderr).toContain("--hour does not apply to `worktree rm`");
+      expect(h.server.approvals.list().map((item) => item.id)).toEqual([removal]);
+      expect((await cli("grants")).stdout).toContain("no grants");
+
+      const grant = async () => {
+        const id = (await h.run(create)).json.pending as string;
+        const approved = await cli("approve", id, "--hour");
+        expect(approved.stdout).toContain("primary  may act without asking for 60 min");
+      };
+      await grant();
+      expect((await h.run(create)).status).toBe(200);
+      expect((await cli("grants")).stdout).toContain("allowed from cli");
+      const status = (await cli("status")).stdout;
+      expect(status).toContain("primary (ask), acts without asking for 60 min");
+      expect(status).toContain("next (ask)\n");
+      expect(JSON.parse((await cli("status", "--json")).stdout)).toMatchObject({
+        tokens: [{ label: "primary", access: "ask" }, { label: "next" }],
+        grants: [{ label: "primary" }],
+      });
+
+      expect((await cli("end-grant", "primary")).exitCode).toBe(0);
+      expect((await h.run(create)).status).toBe(202);
+      expect((await cli("end-grant", "primary")).exitCode).toBe(1);
+
+      await grant();
+      expect((await cli("set-access", "primary", "read")).exitCode).toBe(0);
+      expect((await cli("grants")).stdout).toContain("no grants");
+      // Raising it again does not bring the grant back.
+      expect((await cli("set-access", "primary", "ask")).exitCode).toBe(0);
+      expect((await h.run(create)).status).toBe(202);
+
+      await grant();
+      expect((await cli("revoke-token", "primary")).exitCode).toBe(0);
+      expect((await cli("grants")).stdout).toContain("no grants");
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
 });

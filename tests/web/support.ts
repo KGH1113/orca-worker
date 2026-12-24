@@ -21,6 +21,7 @@ export function event(name: Activity["event"], rest: Partial<Activity> = {}): Ac
     argv: null,
     pending: null,
     actor: null,
+    tokenLabel: null,
     outcome: null,
     exit: null,
     ms: null,
@@ -32,6 +33,8 @@ export function pendingView(id: string, rest: Partial<PendingView> = {}): Pendin
   return {
     id,
     argv: rm(id),
+    place: null,
+    grantable: false,
     requestedBy: "assistant",
     createdAt: at(22, 9).toISOString(),
     expiresAt: at(22, 9, 10).toISOString(),

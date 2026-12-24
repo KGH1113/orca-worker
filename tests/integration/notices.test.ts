@@ -1,7 +1,15 @@
 /** Approval requests announced by a running server. Discord never gets in the way of the gate. */
 import { afterAll, describe, expect, test } from "bun:test";
 import { fakeDiscord, WEBHOOK_TOKEN, WEBHOOK_URL } from "../support/fake-discord.ts";
-import { cleanup, Harness, serverDocument, TOKEN, until, writeConfig } from "../support/harness.ts";
+import {
+  cleanup,
+  credential,
+  Harness,
+  serverDocument,
+  TOKEN,
+  until,
+  writeConfig,
+} from "../support/harness.ts";
 
 afterAll(cleanup);
 
@@ -60,6 +68,19 @@ describe("notices", () => {
       const refused = await h.run(["worktree", "rm", "--worktree", `path:${h.l.outside}`]);
       expect(refused.status).toBe(403);
       expect(discord.requests).toHaveLength(0);
+    }));
+
+  test("a request of a token that has to ask is announced with what it would do", () =>
+    withDiscord(async (h, discord) => {
+      const tokens = [{ ...credential("primary", TOKEN), access: "ask" }];
+      writeConfig(h.configFile, serverDocument(h.l, { notify, tokens }));
+      expect(h.server.reload().ok).toBe(true);
+      await h.run(["worktree", "create", "--repo=id:repo-1", "--name=x"]);
+      expect(discord.requests[0]?.body.content).toBe("승인 요청: 워크트리 만들기");
+      expect(discord.requests[0]?.body.embeds[0]?.fields).toContainEqual({
+        name: "이름",
+        value: "`x`",
+      });
     }));
 
   test("an approval that could not run yet leaves the message as it is", () =>

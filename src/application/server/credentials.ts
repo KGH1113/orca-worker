@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import type { Access } from "../../domain/access.ts";
 import { sha256 } from "../../shared/crypto.ts";
 
 /** A named bearer token. The server only knows its SHA-256, never the token itself. */
@@ -7,9 +8,24 @@ export interface Credential {
   readonly digest: Buffer;
 }
 
+/** A caller's token and what it may do without asking. */
+export interface CallerCredential extends Credential {
+  readonly access: Access;
+}
+
 /** An agent's token and the addresses it may connect from. */
 export interface AgentCredential extends Credential {
   readonly allowFrom: readonly string[];
+}
+
+/** Labels whose token is gone, was replaced or may do something else than before. */
+export function changedCallers(
+  before: readonly CallerCredential[],
+  after: readonly CallerCredential[],
+): string[] {
+  const same = (a: CallerCredential, b: CallerCredential) =>
+    a.label === b.label && a.access === b.access && a.digest.equals(b.digest);
+  return before.filter((old) => !after.some((next) => same(old, next))).map(({ label }) => label);
 }
 
 /** The credential matching `presented`, in constant time: every entry is compared. */

@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { z } from "zod";
 import type { ApprovalDesk } from "../../application/server/approval-service.ts";
+import type { GrantDesk } from "../../application/server/consent.ts";
 import type { ReloadResult } from "../../application/server/settings.ts";
 import { PENDING_ID_PATTERN } from "../../domain/approval.ts";
 import { ConfigError, ErrorCode } from "../../domain/errors.ts";
@@ -14,6 +15,7 @@ import type { AdminApi, AdminStatus } from "./admin-api.ts";
 
 export interface AdminHost {
   readonly approvals: ApprovalDesk;
+  readonly consent: GrantDesk;
   status(): AdminStatus;
   reload(): ReloadResult;
 }
@@ -23,7 +25,11 @@ type Handler<R extends keyof AdminApi> = (
   server: Bun.Server<undefined>,
 ) => AdminApi[R] | Promise<AdminApi[R]>;
 
-const idBodySchema = z.object({ id: z.string().regex(PENDING_ID_PATTERN) });
+const idBodySchema = z.object({
+  id: z.string().regex(PENDING_ID_PATTERN),
+  grant: z.boolean().optional(),
+});
+const labelBodySchema = z.object({ label: z.string() });
 
 export class AdminSocket {
   private server: Bun.Server<undefined> | null = null;
@@ -36,19 +42,24 @@ export class AdminSocket {
     this.routes = {
       "GET /status": () => host.status(),
       "GET /pending": () => host.approvals.list(),
+      "GET /grants": () => host.consent.list(),
       "POST /reload": () => host.reload(),
       "POST /approve": async (request, server) => {
-        const id = await readId(request);
-        if (!id) {
+        const body = await read(request, idBodySchema);
+        if (!body) {
           return { status: "not_executed", id: "", error: ErrorCode.pendingNotFound, kept: false };
         }
         // An approved command can take minutes.
         server.timeout(request, 0);
-        return host.approvals.approve(id, "cli");
+        return host.approvals.approve(body.id, "cli", { grant: body.grant });
       },
       "POST /deny": async (request) => {
-        const id = await readId(request);
-        return id ? host.approvals.deny(id, "cli") : { status: "not_found", id: "" };
+        const body = await read(request, idBodySchema);
+        return body ? host.approvals.deny(body.id, "cli") : { status: "not_found", id: "" };
+      },
+      "POST /end-grant": async (request) => {
+        const body = await read(request, labelBodySchema);
+        return { ended: body !== undefined && host.consent.end(body.label, "cli") };
       },
     };
   }
@@ -86,10 +97,13 @@ export class AdminSocket {
   }
 }
 
-async function readId(request: Request): Promise<string | undefined> {
+async function read<T extends z.ZodType>(
+  request: Request,
+  schema: T,
+): Promise<z.output<T> | undefined> {
   try {
-    const parsed = idBodySchema.safeParse(await request.json());
-    return parsed.success ? parsed.data.id : undefined;
+    const parsed = schema.safeParse(await request.json());
+    return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }

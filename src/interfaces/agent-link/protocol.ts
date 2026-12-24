@@ -1,5 +1,5 @@
 /**
- * Server ↔ agent protocol v1: JSON text frames over one WebSocket that the agent opens.
+ * Server ↔ agent protocol v2: JSON text frames over one WebSocket that the agent opens.
  *
  *   agent → server   GET /agent with `Authorization: Bearer <agent token>`
  *   agent → server   hello      protocol, command-table fingerprint, clock, allowlist fingerprint
@@ -24,7 +24,7 @@ import type { Job, JobResult, RunReport } from "../../domain/job.ts";
 import { MAX_DETAIL_CHARS } from "../../domain/limits.ts";
 import { argvSchema } from "../argv-schema.ts";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const AGENT_PATH = "/agent";
 
 export const CloseCode = {
@@ -67,7 +67,8 @@ const jobResultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.enum(["ran", "timeout", "unavailable"]), body: runReportSchema }),
   z.object({ kind: z.literal("rejected"), code: z.enum(REJECT_CODES), detail: detailSchema }),
   z.object({ kind: z.literal("bad_request"), detail: detailSchema }),
-  z.object({ kind: z.enum(["checked", "expired", "busy"]) }),
+  z.object({ kind: z.literal("checked"), place: z.string().max(200).optional() }),
+  z.object({ kind: z.enum(["expired", "busy"]) }),
 ]) satisfies z.ZodType<JobResult>;
 
 export const agentFrameSchema = z.discriminatedUnion("t", [

@@ -15,8 +15,8 @@ const REF = /^[^\s~^:?*[\\]{1,200}$/u;
 
 /** One check per value kind: a new kind is a new entry here and nothing else. */
 const CHECKS: Readonly<Record<Exclude<NamedKind, "bool">, ValueCheck>> = {
-  text: () => undefined,
-  clearable: () => undefined,
+  text: checkText,
+  clearable: checkText,
   number: matching((value) => NUMBER.test(value)),
   seconds: matching((value) => POSITIVE.test(value)),
   millis: matching((value) => POSITIVE.test(value)),
@@ -42,6 +42,13 @@ export function checkValue(
   if (value === "" && kind !== "clearable") throw notAllowed(`${flag}: empty value`);
   if (typeof kind === "string") CHECKS[kind](flag, value, policy);
   else if (!kind.includes(value)) throw notAllowed(`${flag}: invalid value`);
+}
+
+/** Everything but line breaks and tabs: a carriage return is Enter, an escape a terminal command. */
+const CONTROL = /[\p{Cc}--[\n\t]]/v;
+
+function checkText(flag: string, value: string): void {
+  if (CONTROL.test(value)) throw notAllowed(`${flag}: control character`);
 }
 
 function matching(accepts: (value: string) => boolean): ValueCheck {

@@ -17,6 +17,8 @@ export type Action =
   | "login"
   | "connect"
   | "access"
+  | "grant"
+  | "ungrant"
   | "server";
 
 /** How something ended, unless it simply worked. */
@@ -51,6 +53,14 @@ type Text = Pick<LogLine, "action"> & Partial<Pick<LogLine, "subject" | "note" |
 
 const APPROVED: Ending = { text: "승인", tone: "person" };
 const DENIED: Ending = { text: "거부", tone: "person" };
+/** Said about a decision made away from this page and the command line. */
+const elsewhere = (ending: Ending, actor: string | null): Ending =>
+  actor === "discord" ? { ...ending, text: `Discord ${ending.text}` } : ending;
+const APPROVERS: Readonly<Record<string, string>> = {
+  dashboard: "대시보드",
+  cli: "명령줄",
+  discord: "Discord",
+};
 const BLOCKED: Ending = { text: "차단", tone: "bad" };
 const FAILED: Ending = { text: "실패", tone: "bad" };
 const UNCLEAR: Ending = { text: "미확인", tone: "unclear" };
@@ -126,15 +136,29 @@ function describe(entry: Activity): Text {
     case "run":
       return withResult(text, entry);
     case "approve":
-      return exit === 0 ? { ...text, ending: APPROVED } : withResult(text, entry);
+      return exit === 0 ? { ...text, ending: elsewhere(APPROVED, actor) } : withResult(text, entry);
     case "late_result":
       return exit === null && !isUnclear(outcome)
         ? { ...text, ending: quiet("실행 안 됨") }
         : withResult({ ...text, ending: entry.pending ? APPROVED : null }, entry);
+    case "granted":
+      return {
+        action: "grant",
+        note: `${entry.tokenLabel ?? ""} 1시간 동안 묻지 않고 실행`.trim(),
+        ending: quiet(APPROVERS[actor ?? ""] ?? ""),
+      };
+    case "grant_ended":
+      return {
+        action: "ungrant",
+        note: `${entry.tokenLabel ?? ""} 묻지 않고 실행하기를 끝냄`.trim(),
+        ending: quiet(APPROVERS[actor ?? ""] ?? ""),
+      };
     case "rejected":
       return { ...text, note: reason, ending: BLOCKED };
     case "denied":
-      return outcome ? { ...text, note: reason, ending: BLOCKED } : { ...text, ending: DENIED };
+      return outcome
+        ? { ...text, note: reason, ending: BLOCKED }
+        : { ...text, ending: elsewhere(DENIED, actor) };
     case "pending":
       return { ...text, ending: quiet("요청") };
     case "expired":

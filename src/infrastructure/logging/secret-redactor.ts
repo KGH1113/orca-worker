@@ -14,7 +14,11 @@ export class SecretRedactor implements Redactor {
   constructor(private readonly secrets: () => Iterable<string> = () => []) {}
 
   redact(text: string): string {
-    let result = text.replace(TOKENS_IN_TEXT, MARK).replace(WEBHOOKS_IN_TEXT, MARK);
+    return this.redactOwn(text.replace(TOKENS_IN_TEXT, MARK).replace(WEBHOOKS_IN_TEXT, MARK));
+  }
+
+  redactOwn(text: string): string {
+    let result = text;
     for (const secret of this.secrets()) {
       if (secret && result.includes(secret)) result = result.replaceAll(secret, MARK);
     }

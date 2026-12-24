@@ -22,12 +22,20 @@ export class AdminClient {
     return this.call("POST /reload");
   }
 
-  approve(id: string) {
-    return this.call("POST /approve", { id });
+  grants() {
+    return this.call("GET /grants");
+  }
+
+  approve(id: string, grant = false) {
+    return this.call("POST /approve", { id, grant });
   }
 
   deny(id: string) {
     return this.call("POST /deny", { id });
+  }
+
+  endGrant(label: string) {
+    return this.call("POST /end-grant", { label });
   }
 
   private async call<R extends keyof AdminApi>(route: R, body?: object): Promise<AdminApi[R]> {

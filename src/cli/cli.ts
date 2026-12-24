@@ -10,15 +10,18 @@ import { agentEntry, initAgent } from "./agent/configure.ts";
 import { agent, agentCheck } from "./agent/lifecycle.ts";
 import type { Command, Side } from "./command.ts";
 import { fail } from "./io.ts";
-import { approve, deny, pending, reload, status } from "./server/approvals.ts";
+import { approve, deny, endGrant, grants, pending, reload, status } from "./server/approvals.ts";
 import {
   addAgent,
   hashPassphraseCommand,
   init,
   issueToken,
   removeAgent,
+  removeRelay,
   removeWebhook,
   revokeToken,
+  setAccess,
+  setRelay,
   setWebhook,
   testWebhook,
 } from "./server/configure.ts";
@@ -29,11 +32,14 @@ const COMMANDS: readonly Command[] = [
   approve,
   deny,
   pending,
+  grants,
+  endGrant,
   status,
   reload,
   check,
   init,
   issueToken,
+  setAccess,
   revokeToken,
   addAgent,
   removeAgent,
@@ -41,6 +47,8 @@ const COMMANDS: readonly Command[] = [
   setWebhook,
   testWebhook,
   removeWebhook,
+  setRelay,
+  removeRelay,
   agent,
   agentCheck,
   initAgent,

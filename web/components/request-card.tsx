@@ -1,7 +1,8 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useId, useMemo, useRef } from "react";
+import { revealed } from "../lib/hidden.ts";
 import { clock } from "../lib/time.ts";
 import { moving } from "../lib/view-transition.ts";
-import { explain, type Wording, wordingFor } from "../lib/wording.ts";
+import { explain, subjectParticle, type Wording, wordingFor } from "../lib/wording.ts";
 import { useExpired } from "../state/countdown.ts";
 import {
   type ApprovalRequest,
@@ -13,7 +14,8 @@ import {
 import { Command } from "./command.tsx";
 import { Icon, type IconName } from "./icon.tsx";
 import { Row } from "./rows.tsx";
-import { Said, saidClass } from "./said.tsx";
+import { Revealed, Said, saidClass } from "./said.tsx";
+import { TextBox } from "./text-box.tsx";
 import { TimeLeft } from "./time-left.tsx";
 
 /** Long enough to read the result; after that it is in the log. */
@@ -29,23 +31,25 @@ interface RequestCardProps {
   readonly prompt: string | undefined;
   /** Another request waits, so nothing on the page may move on its own. */
   readonly othersWait: boolean;
-  readonly onDecide: (request: ApprovalRequest, kind: Decision) => void;
+  /** `grant`: the requester may also act for an hour without asking. */
+  readonly onDecide: (request: ApprovalRequest, kind: Decision, grant?: boolean) => void;
   readonly onDismiss: (request: ApprovalRequest) => void;
 }
 
 export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
   const { request, obstacle, prompt, othersWait, onDecide, onDismiss } = props;
-  const { argv, outcome } = request;
-  const wording = useMemo(() => wordingFor(argv), [argv]);
+  const { argv, place, outcome } = request;
+  const wording = useMemo(() => wordingFor(argv, place), [argv, place]);
   const expired = useExpired(request.deadline);
   const waiting = isWaiting(request);
   const hint = hintFor(request, obstacle);
+  const grantNote = useId();
   const card = useRef<HTMLElement>(null);
 
-  const decide = (kind: Decision) => {
+  const decide = (kind: Decision, grant?: boolean) => {
     // The buttons go away, so the keyboard stays with the card.
     card.current?.focus({ preventScroll: true });
-    onDecide(request, kind);
+    onDecide(request, kind, grant);
   };
 
   useEffect(() => {
@@ -59,12 +63,12 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
       ref={card}
       tabIndex={-1}
       className={waiting ? "card waiting" : "card"}
-      aria-label={`${wording.action} ${wording.name}`}
+      aria-label={`${wording.action} ${revealed(wording.name)}`}
       style={moving("card", request.id)}
     >
       <header>
         <p className="action">
-          <Icon name={wording.removes ? "trash" : "play"} />
+          <Icon name={wording.icon} />
           {wording.action}
         </p>
         <p>
@@ -72,25 +76,53 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
         </p>
       </header>
       <h3 className={saidClass(wording.name)}>
-        <span style={moving("name", request.id)}>{wording.name}</span>
+        <span style={moving("name", request.id)}>
+          <Revealed>{wording.name}</Revealed>
+        </span>
       </h3>
-      {prompt && (
+      {wording.summary && <p className="summary">{wording.summary}</p>}
+      {wording.removes && prompt && (
         <p className="prompt">
           <Said>{prompt}</Said>
         </p>
       )}
-      <dl>
-        {wording.effects.map(([label, value]) => (
-          <Row key={label} label={label}>
-            {value}
-          </Row>
-        ))}
-        <TimeRow request={request} />
-        {outcome?.kind === "refused" && <Row label="이유">{explain(outcome.reason)}</Row>}
-      </dl>
-      <Command argv={argv} />
+      {(wording.removes || wording.effects.length > 0 || outcome?.kind === "refused") && (
+        <dl>
+          {wording.effects.map(([label, value], i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the rows of a request never change.
+            <Row key={i} label={label}>
+              <Said>{value}</Said>
+            </Row>
+          ))}
+          {outcome?.kind === "refused" && <Row label="이유">{explain(outcome.reason)}</Row>}
+          {wording.removes && <TimeRow request={request} approved={wording.approved} />}
+        </dl>
+      )}
+      {wording.texts.map(([label, text], i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the texts of a request never change.
+        <TextBox key={i} label={label} text={text} />
+      ))}
+      {wording.removes ? (
+        <Command argv={argv} />
+      ) : (
+        <>
+          <details className="whole">
+            <summary>
+              <Icon name="chevron" />
+              명령 전체
+            </summary>
+            <Command argv={argv} />
+          </details>
+          {/* Under what has to be read first, next to the buttons. */}
+          <dl>
+            <TimeRow request={request} approved={wording.approved} />
+          </dl>
+        </>
+      )}
       {outcome?.kind === "failed" && (
-        <pre className={saidClass(outcome.output)}>{outcome.output}</pre>
+        <pre className={saidClass(outcome.output)}>
+          <Revealed>{outcome.output}</Revealed>
+        </pre>
       )}
       {hint && <p className="hint">{hint}</p>}
       <footer aria-live="polite">
@@ -99,13 +131,23 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
             <button type="button" disabled={expired} onClick={() => decide("deny")}>
               거부
             </button>
+            {request.grantable && (
+              <button
+                type="button"
+                disabled={expired || obstacle !== null}
+                aria-describedby={grantNote}
+                onClick={() => decide("approve", true)}
+              >
+                1시간 허용
+              </button>
+            )}
             <button
               type="button"
               className="primary"
               disabled={expired || obstacle !== null}
               onClick={() => decide("approve")}
             >
-              승인
+              {wording.approve}
             </button>
           </>
         ) : (
@@ -119,15 +161,22 @@ export const RequestCard = memo(function RequestCard(props: RequestCardProps) {
           </>
         )}
       </footer>
+      {waiting && request.grantable && (
+        <p className="note" id={grantNote}>
+          1시간 허용: <Said>{request.requestedBy}</Said>
+          {subjectParticle(request.requestedBy)} 한 시간 동안 묻지 않고 실행합니다. 삭제와 터미널
+          입력은 계속 묻습니다.
+        </p>
+      )}
     </article>
   );
 });
 
 /** One row whatever happens, so a decision does not move the cards below. */
-function TimeRow({ request }: { request: ApprovalRequest }) {
+function TimeRow({ request, approved }: { request: ApprovalRequest; approved: string }) {
   const { decision, outcome, createdAt, expiresAt, deadline } = request;
   if (decision) {
-    return <Row label={decision.kind === "approve" ? "승인" : "거부"}>{clock(decision.at)}</Row>;
+    return <Row label={decision.kind === "approve" ? approved : "거부"}>{clock(decision.at)}</Row>;
   }
   if (outcome?.kind === "expired") return <Row label="만료">{clock(expiresAt)}</Row>;
   if (outcome) return <Row label="요청">{clock(createdAt)}</Row>;

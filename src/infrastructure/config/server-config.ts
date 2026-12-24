@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { Credential } from "../../application/server/credentials.ts";
+import type { CallerCredential, Credential } from "../../application/server/credentials.ts";
 import type { ServerSettings } from "../../application/server/settings.ts";
+import { ACCESS_LEVELS } from "../../domain/access.ts";
 import { MAX_CREDENTIALS, TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S } from "../../domain/limits.ts";
 import { readPrivateJson } from "../filesystem/private-json.ts";
 import { resolveUserPath } from "../filesystem/user-path.ts";
@@ -17,6 +18,9 @@ import {
 } from "./schemas.ts";
 
 const credentialSchema = z.strictObject({ label: labelSchema, sha256: tokenDigestSchema });
+
+/** Tokens from before access levels keep what they could do. */
+const callerSchema = credentialSchema.extend({ access: z.enum(ACCESS_LEVELS).default("full") });
 
 export const agentEntrySchema = z.strictObject({
   label: labelSchema,
@@ -57,11 +61,20 @@ const notifySchema = z
     dashboardUrl: raw.dashboard_url ?? null,
   }));
 
+const relaySchema = z.strictObject({
+  url: z
+    .string()
+    .refine(isRelayUrl, "must be http://127.0.0.1:<port> or an https:// origin without a path"),
+  token: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{32,128}$/, "must be 32-128 characters of A-Z a-z 0-9 _ -"),
+});
+
 const serverConfigSchema = z
   .strictObject({
     bind: z.array(addressSchema).min(1).default(["127.0.0.1"]),
     port: portSchema.default(DEFAULT_PORT),
-    tokens: z.array(credentialSchema).max(MAX_CREDENTIALS).default([]),
+    tokens: z.array(callerSchema).max(MAX_CREDENTIALS).default([]),
     agents: z.array(agentEntrySchema).max(MAX_CREDENTIALS).default([]),
     dashboard: z
       .strictObject({
@@ -86,6 +99,7 @@ const serverConfigSchema = z
       })
       .prefault({}),
     notify: notifySchema.optional(),
+    relay: relaySchema.optional(),
     verify_tailscale: z.boolean().default(true),
   })
   .superRefine((raw, ctx) => {
@@ -97,7 +111,9 @@ const serverConfigSchema = z
   .transform((raw) => ({
     bind: [...new Set(raw.bind)],
     port: raw.port,
-    tokens: raw.tokens.map(toCredential),
+    tokens: raw.tokens.map(
+      (entry): CallerCredential => ({ ...toCredential(entry), access: entry.access }),
+    ),
     agents: raw.agents.map((entry) => ({
       ...toCredential(entry),
       allowFrom: [...new Set(entry.allow_from)],
@@ -113,6 +129,7 @@ const serverConfigSchema = z
       maxS: raw.timeout.max_s,
     },
     notify: raw.notify ?? null,
+    relay: raw.relay ?? null,
     verifyTailscale: raw.verify_tailscale,
   }));
 
@@ -121,6 +138,14 @@ function isPlainWebUrl(value: string): boolean {
   if (value.length > 200 || /[\s()<>[\]]/.test(value) || !URL.canParse(value)) return false;
   const { protocol, username, password, search, hash } = new URL(value);
   return /^https?:$/.test(protocol) && !username && !password && !search && !hash;
+}
+
+/** The token goes there with every request, so it may not cross a network in the clear. */
+function isRelayUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, hostname, origin } = new URL(value);
+  if (value !== origin) return false;
+  return protocol === "https:" || (protocol === "http:" && hostname === "127.0.0.1");
 }
 
 function toCredential({ label, sha256 }: z.output<typeof credentialSchema>): Credential {

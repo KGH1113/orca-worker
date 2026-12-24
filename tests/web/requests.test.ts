@@ -1,6 +1,7 @@
 /** What the page shows of a request, from the server's snapshots and answers. */
 import { describe, expect, test } from "bun:test";
 import type { Activity, ApprovalResult } from "../../src/interfaces/dashboard/contract.ts";
+import { runningGrants } from "../../web/state/grants.ts";
 import {
   type ApprovalRequest,
   answered,
@@ -18,7 +19,7 @@ function next(
   pending: readonly (typeof A)[],
   activity: readonly Activity[] = [],
 ) {
-  return reconcile(shown, { pending, activity, agent: null }, 1000);
+  return reconcile(shown, { pending, activity, grants: [], agent: null }, 1000);
 }
 const only = (requests: readonly ApprovalRequest[]) => requests[0] as ApprovalRequest;
 const waiting = () => only(next([], [A]));
@@ -180,4 +181,19 @@ describe("answers", () => {
     const missing = answered(waiting(), { status: "not_found", id: A.id }, denied);
     expect(missing).toMatchObject({ decision: { kind: "deny" }, outcome: { kind: "denied" } });
   });
+});
+
+test("a grant keeps its countdown until it is given again", () => {
+  const grant = {
+    label: "arlo",
+    givenBy: "dashboard",
+    expiresAt: "2026-12-22T11:42:00Z",
+    expiresIn: 3600,
+  } as const;
+  const first = runningGrants([], [grant], 1000);
+  expect(first[0]?.deadline).toBe(3_601_000);
+  expect(runningGrants(first, [{ ...grant, expiresIn: 3500 }], 9000)).toBe(first);
+  const again = { ...grant, expiresAt: "2026-12-22T12:00:00Z" };
+  expect(runningGrants(first, [again], 9000)[0]?.deadline).toBe(3_609_000);
+  expect(runningGrants(first, [], 9000)).toEqual([]);
 });

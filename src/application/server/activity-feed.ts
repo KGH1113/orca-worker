@@ -15,6 +15,7 @@ export interface Activity {
   readonly pending: string | null;
   /** Token label or approver. */
   readonly actor: string | null;
+  readonly tokenLabel: string | null;
   readonly outcome: string | null;
   readonly exit: number | null;
   readonly ms: number | null;
@@ -42,6 +43,7 @@ export class ActivityFeed implements AuditTrail {
       argv: entry.argv ?? null,
       pending: entry.pending ?? null,
       actor: entry.approver ?? entry.tokenLabel ?? null,
+      tokenLabel: entry.tokenLabel ?? null,
       outcome: entry.detail ?? entry.error ?? entry.outcome ?? null,
       exit: entry.exit ?? null,
       ms: entry.ms === undefined ? null : Math.round(entry.ms),

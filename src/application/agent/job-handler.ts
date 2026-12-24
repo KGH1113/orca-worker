@@ -11,7 +11,8 @@ import { ErrorCode, RejectedError } from "../../domain/errors.ts";
 import type { Job, JobResult } from "../../domain/job.ts";
 import type { AuditTrail } from "../ports/audit.ts";
 import type { Logger } from "../ports/logger.ts";
-import type { OrcaExecutor, OrcaOutcome } from "../ports/orca.ts";
+import type { Location, OrcaExecutor, OrcaOutcome } from "../ports/orca.ts";
+import { placeOf, worktreePlace } from "./place.ts";
 import type { AgentSettings } from "./settings.ts";
 import { UsedApprovals } from "./used-approvals.ts";
 
@@ -56,7 +57,7 @@ export class JobHandler {
     try {
       const command = validateArgv(job.argv, policy);
       checkWait(command, timeoutS);
-      if (job.mode === "check") return { kind: "checked" };
+      if (job.mode === "check") return await this.check(command, policy);
       const approval = isGated(command.key) ? this.requireApproval(job, command.key) : undefined;
       if (this.running >= maxConcurrent) return { kind: "busy" };
       // Waits only pass the time: they may fill half of the places, not keep all work out.
@@ -70,6 +71,14 @@ export class JobHandler {
       this.deps.audit.record("rejected", { ...describe(job), error: code, detail });
       return { kind: "rejected", code, detail };
     }
+  }
+
+  /** Checks what `run` would check, and tells the person who has to decide what it is about. */
+  private async check(command: ValidCommand, policy: RepoPolicy): Promise<JobResult> {
+    if (!command.target) return { kind: "checked", place: placeOf(command, policy) };
+    const location = await requireAllowed(command.target, this.deps.orca(), policy);
+    if (location.kind === "unavailable") return location;
+    return { kind: "checked", place: location.worktrees.map((id) => worktreePlace(id, policy))[0] };
   }
 
   private async run(
@@ -111,8 +120,8 @@ export class JobHandler {
     timeoutS: number,
   ): Promise<OrcaOutcome> {
     const orca = this.deps.orca();
-    const unavailable = command.target && (await requireAllowed(command.target, orca, policy));
-    if (unavailable) return unavailable;
+    const location = command.target && (await requireAllowed(command.target, orca, policy));
+    if (location?.kind === "unavailable") return location;
 
     const list = MachineList.of(command);
     if (list) {
@@ -125,7 +134,8 @@ export class JobHandler {
     if (command.key !== "agent wait" || outcome.kind === "bad_request") return outcome;
     const { agent, report } = readWait(outcome.body);
     if (!agent) return { ...outcome, body: report };
-    return (await requireAllowed(agent, orca, policy)) ?? outcome;
+    const place = await requireAllowed(agent, orca, policy);
+    return place.kind === "unavailable" ? place : outcome;
   }
 
   private requireApproval(job: Job, command: CommandKey): Approval {
@@ -139,19 +149,19 @@ export class JobHandler {
   }
 }
 
-/** A terminal or agent has to be in an allowed repo. Returns what to answer when Orca is away. */
+/** Where a terminal or agent is. It has to be in an allowed repo; Orca may be away. */
 async function requireAllowed(
   target: Target,
   orca: OrcaExecutor,
   policy: RepoPolicy,
-): Promise<OrcaOutcome | undefined> {
+): Promise<Exclude<Location, { kind: "unknown" }>> {
   const location = await orca.locate(target);
   if (location.kind === "unavailable") return location;
   if (location.kind === "unknown") throw notAllowed(`${target.flag}: no such ${target.kind}`);
   for (const worktree of location.worktrees) {
     checkWorktreeSelector(target.flag, `id:${worktree}`, policy);
   }
-  return undefined;
+  return location;
 }
 
 function describe(job: Job) {

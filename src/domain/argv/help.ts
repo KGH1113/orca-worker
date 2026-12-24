@@ -3,8 +3,9 @@
  * cannot disagree with what is accepted.
  */
 import { clip } from "../../shared/text.ts";
+import { type Access, reads } from "../access.ts";
 import { ErrorCode, RejectedError } from "../errors.ts";
-import { MAX_ARGV, MAX_PENDING, PENDING_TTL_S } from "../limits.ts";
+import { GRANT_TTL_S, MAX_ARGV, MAX_PENDING_PER_TOKEN, PENDING_TTL_S } from "../limits.ts";
 import {
   type ArgKind,
   COMMANDS,
@@ -73,19 +74,26 @@ const SOURCES: Readonly<Record<string, string>> = {
   "--effort": "an effort of that model",
 };
 
-/** Help on everything, on one verb ("agent") or on one command ("agent send"). */
-export function helpText(words: readonly string[], limits: HelpLimits): string {
+/**
+ * Help on everything, on one verb ("agent") or on one command ("agent send"), as it applies to
+ * the token that asks.
+ */
+export function helpText(words: readonly string[], limits: HelpLimits, access: Access): string {
   const topic = words.filter((word) => word !== "--json").join(" ");
   const keys = Object.keys(COMMANDS) as CommandKey[];
-  if (topic === "") return overview(keys, limits);
+  if (topic === "") return overview(keys, limits, access);
   const exact = keys.find((key) => key === topic);
-  if (exact) return details(exact, limits);
+  if (exact) return details(exact, limits, access);
   const group = keys.filter((key) => key.startsWith(`${topic} `));
-  if (group.length > 0) return group.map((key) => details(key, limits)).join("\n\n");
+  if (group.length > 0) return group.map((key) => details(key, limits, access)).join("\n\n");
   throw new RejectedError(ErrorCode.verbNotAllowed, `help: no command ${clip(topic)}`);
 }
 
-function overview(keys: readonly CommandKey[], { defaultS, maxS }: HelpLimits): string {
+function overview(
+  keys: readonly CommandKey[],
+  { defaultS, maxS }: HelpLimits,
+  access: Access,
+): string {
   const values = Object.values(VALUES).flatMap(([name, source]) =>
     source ? [`  ${`<${name}>`.padEnd(13)}  ${source}`] : [],
   );
@@ -102,8 +110,8 @@ function overview(keys: readonly CommandKey[], { defaultS, maxS }: HelpLimits): 
     "  A value that starts with -- is written --flag=<value>.",
     `  ${REJECTED_FLAGS.join(", ")} are refused everywhere.`,
     "  Lists without --repo or --worktree cover every repo you may use.",
-    `  ${keys.filter(isGated).join(", ")} answers 202 and runs once a person approves it within ${PENDING_TTL_S} s.`,
-    `  At most ${MAX_PENDING} requests can wait for that.`,
+    ...approvalRules(keys, access),
+    `  At most ${MAX_PENDING_PER_TOKEN} requests of one token can wait for that.`,
     `  Commands may take ${defaultS} s, or "timeout_s" next to argv, up to ${maxS}.`,
     `  A wait may last ${longestWaitS(maxS)} s and needs no "timeout_s".`,
     `  At most ${MAX_ARGV} arguments. Nothing is retried for you.`,
@@ -113,7 +121,40 @@ function overview(keys: readonly CommandKey[], { defaultS, maxS }: HelpLimits): 
   return lines.join("\n");
 }
 
-function details(key: CommandKey, { maxS }: HelpLimits): string {
+/** What waits for a person, so the caller does not take a 202 for a failure and try again. */
+function approvalRules(keys: readonly CommandKey[], access: Access): string[] {
+  const gated = keys.filter(isGated).join(", ");
+  const acting = keys.filter((key) => !reads(key)).join(", ");
+  if (access === "read") {
+    return [
+      `  This token can only read: ${acting} answer 403 forbidden. Asking again does not help.`,
+    ];
+  }
+  const rules =
+    access === "full"
+      ? [`  ${gated} answers 202 and runs once a person approves it within ${PENDING_TTL_S} s.`]
+      : [
+          `  This token has to ask: ${acting} answer 202 and run once a person approves within ${PENDING_TTL_S} s.`,
+          `  A person may allow all but ${gated} for ${GRANT_TTL_S / 60} minutes; a 202 can still come then.`,
+        ];
+  return [
+    ...rules,
+    "  After a 202, do not send it again: that only adds a request. Tell the person what and why,",
+    "  then look at the result with agent list or worktree list.",
+  ];
+}
+
+function approvalNote(key: CommandKey, access: Access): string[] {
+  if (reads(key)) return [];
+  if (access === "read") return ["This token can only read: answered with 403 forbidden."];
+  if (access === "full" && !isGated(key)) return [];
+  const unless = isGated(key) ? "" : ", unless a person has allowed this token to act for now";
+  return [
+    `Answered with 202: it runs once a person approves it within ${PENDING_TTL_S} s${unless}. Do not send it again.`,
+  ];
+}
+
+function details(key: CommandKey, { maxS }: HelpLimits, access: Access): string {
   const { flags, repeatable = [] }: CommandSpec = COMMANDS[key];
   const width = Math.max(...Object.keys(flags).map((flag) => flag.length));
   const lines = Object.entries(flags).flatMap(([flag, kind]) => {
@@ -127,10 +168,7 @@ function details(key: CommandKey, { maxS }: HelpLimits): string {
     ].filter(Boolean);
     return notes.length > 0 ? [`  ${flag.padEnd(width)}  ${notes.join("; ")}`] : [];
   });
-  const gate = isGated(key)
-    ? [`Answered with 202: it runs once a person approves it within ${PENDING_TTL_S} s.`]
-    : [];
-  return [usage(key), ABOUT[key], ...gate, ...lines].join("\n");
+  return [usage(key), ABOUT[key], ...approvalNote(key, access), ...lines].join("\n");
 }
 
 /** `agent list (--worktree <worktree> | --json) [--state <working|done>]` */

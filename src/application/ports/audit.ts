@@ -5,6 +5,8 @@ export type AuditEvent =
   | "approve"
   | "denied"
   | "expired"
+  | "granted"
+  | "grant_ended"
   | "dropped"
   | "health"
   | "dashboard_login"

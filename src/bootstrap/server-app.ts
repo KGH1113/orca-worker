@@ -1,8 +1,12 @@
+import type { ApprovalNotifier } from "../application/ports/approval-notifier.ts";
 import type { AuditTrail } from "../application/ports/audit.ts";
+import type { ExposureCheck } from "../application/ports/exposure.ts";
 import type { Logger } from "../application/ports/logger.ts";
 import type { WebAssets } from "../application/ports/web-assets.ts";
 import { ActivityFeed } from "../application/server/activity-feed.ts";
 import { ApprovalService } from "../application/server/approval-service.ts";
+import { Consent } from "../application/server/consent.ts";
+import { changedCallers } from "../application/server/credentials.ts";
 import { DashboardAccess } from "../application/server/dashboard-access.ts";
 import { RunCommand } from "../application/server/run-command.ts";
 import {
@@ -19,6 +23,7 @@ import {
   type Fetch,
   webhookSecrets,
 } from "../infrastructure/notifications/discord-notifier.ts";
+import { RelayLink, relaySecrets } from "../infrastructure/relay/relay-link.ts";
 import { argon2Passphrases } from "../infrastructure/security/argon2-passphrases.ts";
 import { loadWebAssets } from "../infrastructure/web-assets/load-web-assets.ts";
 import type { AdminStatus } from "../interfaces/admin/admin-api.ts";
@@ -40,7 +45,7 @@ import { Signal } from "../shared/concurrency.ts";
 import { BUILD, VERSION } from "../shared/version.ts";
 
 const SWEEP_INTERVAL_MS = 2000;
-/** How long stopping may take to tell Discord that waiting requests are gone. */
+/** How long stopping may take to tell Discord and the relay that waiting requests are gone. */
 const LAST_NOTICES_MS = 3000;
 
 export interface ServerOptions {
@@ -50,6 +55,8 @@ export interface ServerOptions {
   readonly assets?: WebAssets;
   /** How notices reach Discord. */
   readonly fetch?: Fetch;
+  /** Tells whether the caller has just read text from strangers. */
+  readonly exposure?: ExposureCheck;
 }
 
 /** Composition root of the server: the only place where ports meet their implementations. */
@@ -57,10 +64,12 @@ export class ServerApp implements AdminHost {
   readonly logger: Logger;
   readonly gateway: AgentGateway;
   readonly approvals: ApprovalService;
+  readonly consent: Consent;
   private readonly settings: SettingsStore;
   private readonly access: DashboardAccess;
   private readonly auditLog: JsonlAuditLog;
   private readonly notifier: DiscordNotifier;
+  private readonly relay: RelayLink;
   private readonly agents: AgentEndpoint;
   private readonly events: EventStream;
   private readonly http: HttpServer;
@@ -80,6 +89,7 @@ export class ServerApp implements AdminHost {
     const redactor = new SecretRedactor(() => [
       ...this.access.secrets(),
       ...webhookSecrets(this.settings.current.notify),
+      ...relaySecrets(this.settings.current.relay),
     ]);
     const logger = new LineLogger(redactor, options.logSink);
     const settings = new SettingsStore(initial, loadServerConfig, logger);
@@ -99,20 +109,46 @@ export class ServerApp implements AdminHost {
       logger,
       fetch: options.fetch,
     });
-    const { notifier } = this;
+    // Always there, and idle while `relay` is null, so that a reload can turn it on or off.
+    this.relay = new RelayLink({
+      settings: () => settings.current.relay,
+      now,
+      logger,
+    });
+    const { notifier, relay } = this;
+    const notifiers: ApprovalNotifier = {
+      waiting: (item) => {
+        notifier.waiting(item);
+        relay.waiting(item);
+      },
+      ended: (item, ending) => {
+        notifier.ended(item, ending);
+        relay.ended(item, ending);
+      },
+    };
+    this.consent = new Consent({
+      now,
+      exposure: options.exposure ?? relay,
+      audit,
+      logger,
+      changed,
+    });
+    const { consent } = this;
     this.approvals = new ApprovalService({
       now,
       jobs: gateway,
       settings,
       audit,
       logger,
-      notifier,
+      notifier: notifiers,
+      consent,
       changed,
     });
     const { approvals, access } = this;
-    const runCommand = new RunCommand({ jobs: gateway, approvals, settings });
+    const runCommand = new RunCommand({ jobs: gateway, approvals, consent, settings });
 
-    const snapshot = () => snapshotJson({ approvals, agents: gateway, activity, redactor });
+    const snapshot = () =>
+      snapshotJson({ approvals, grants: consent, agents: gateway, activity, redactor });
     this.events = new EventStream(changes, snapshot);
     const { events } = this;
     const responder = new Responder(audit, redactor);
@@ -124,6 +160,7 @@ export class ServerApp implements AdminHost {
         dashboardRoutes({
           access,
           approvals,
+          grants: consent,
           events,
           snapshot,
           assets,
@@ -151,7 +188,20 @@ export class ServerApp implements AdminHost {
     const { bind, port } = this.settings.current;
     this.http.listen(bind, port);
     await this.admin.start();
-    this.sweeper = setInterval(() => this.approvals.sweep(), SWEEP_INTERVAL_MS);
+    this.relay.start(this.approvals);
+    this.warnAboutFullAccess();
+    this.sweeper = setInterval(() => {
+      this.approvals.sweep();
+      this.consent.sweep();
+    }, SWEEP_INTERVAL_MS);
+  }
+
+  /** Tokens from before access levels have full access, which should not go unnoticed. */
+  private warnAboutFullAccess(): void {
+    for (const { label, access } of this.settings.current.tokens) {
+      if (access !== "full") continue;
+      this.logger.warn(`${label} acts without asking; change it with: set-access ${label} ask`);
+    }
   }
 
   async stop(): Promise<void> {
@@ -161,15 +211,24 @@ export class ServerApp implements AdminHost {
     await this.http.stop();
     await this.admin.stop();
     this.approvals.dropAll();
-    await this.notifier.settle(LAST_NOTICES_MS);
+    await Promise.all([this.notifier.settle(LAST_NOTICES_MS), this.relay.stop(LAST_NOTICES_MS)]);
     this.auditLog.close();
   }
 
   /** Re-reads the config (SIGHUP, `orca-worker reload`). On error the previous config stays. */
   reload(): ReloadResult {
-    const before = this.settings.current.dashboard.passphraseHash;
+    const before = this.settings.current;
     const result = this.settings.reload();
-    if (this.settings.current.dashboard.passphraseHash !== before) this.access.revokeAll();
+    const { dashboard, tokens, relay } = this.settings.current;
+    if (dashboard.passphraseHash !== before.dashboard.passphraseHash) this.access.revokeAll();
+    // Grants and requests go by label. They must not pass to another token or another access level.
+    for (const label of changedCallers(before.tokens, tokens)) {
+      this.consent.end(label, "cli");
+      this.approvals.dropFrom(label);
+    }
+    // Whoever gave a grant relied on this relay to say what the caller reads.
+    if (JSON.stringify(relay) !== JSON.stringify(before.relay)) this.consent.endAll("cli");
+    this.warnAboutFullAccess();
     this.events.prune();
     this.agents.dropRevoked();
     return result;
@@ -182,6 +241,7 @@ export class ServerApp implements AdminHost {
       protocol: PROTOCOL_VERSION,
       listening: this.urls,
       pending: this.approvals.size,
+      tokens: this.settings.current.tokens.map(({ label, access }) => ({ label, access })),
       agent: this.gateway.info,
     };
   }

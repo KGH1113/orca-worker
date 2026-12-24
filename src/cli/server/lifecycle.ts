@@ -36,7 +36,7 @@ export const serve: Command = {
       `config ${config.path}, audit ${config.auditPath}, admin socket ${config.adminSocket}`,
     );
     logger.info(
-      `tokens=${labels(config.tokens)} agents=${labels(config.agents)} commands=${COMMANDS_HASH} ` +
+      `tokens=${callers(config.tokens)} agents=${labels(config.agents)} commands=${COMMANDS_HASH} ` +
         `dashboard=${config.dashboard.passphraseHash ? "on" : "off"} ` +
         `notices=${config.notify ? "on" : "off"}`,
     );
@@ -71,7 +71,7 @@ export const check: Command = {
     console.log(`config         ${config.path}`);
     console.log(`bind           ${config.bind.join(", ")} port ${config.port}`);
     console.log(
-      `tokens         ${config.tokens.length > 0 ? labels(config.tokens) : "none (add one with `issue-token`)"}`,
+      `tokens         ${config.tokens.length > 0 ? callers(config.tokens) : "none (add one with `issue-token`)"}`,
     );
     console.log(
       `agents         ${config.agents.length > 0 ? "" : "none (add one with `agent-entry | add-agent`)"}`,
@@ -81,11 +81,18 @@ export const check: Command = {
     console.log(`commands       ${COMMANDS_HASH}`);
     console.log(`dashboard      ${config.dashboard.passphraseHash ? "on" : "off"}`);
     console.log(`notices        ${config.notify ? "on" : "off (add them with `set-webhook`)"}`);
+    console.log(
+      `relay          ${config.relay ? config.relay.url : "off (link one with `set-relay`)"}`,
+    );
     console.log(`audit log      ${config.auditPath}`);
     console.log(`admin socket   ${config.adminSocket}`);
     return 0;
   },
 };
+
+function callers(tokens: ServerSettings["tokens"]): string {
+  return tokens.map(({ label, access }) => `${label}(${access})`).join(",") || "-";
+}
 
 function labels(credentials: readonly { label: string }[]): string {
   return credentials.map((credential) => credential.label).join(",") || "-";

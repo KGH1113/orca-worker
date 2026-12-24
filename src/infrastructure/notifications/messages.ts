@@ -4,6 +4,7 @@ import type { NotifySettings } from "../../application/server/settings.ts";
 import type { Approver, PendingApproval } from "../../domain/approval.ts";
 import { validateArgv } from "../../domain/argv/validate-argv.ts";
 import { clip } from "../../shared/text.ts";
+import { cut, fitted, requestText } from "./request-text.ts";
 
 interface Field {
   readonly name: string;
@@ -23,6 +24,8 @@ export interface WebhookMessage {
   }[];
 }
 
+const MAX_EMBED_VALUES = 5000;
+
 const COLOR = { waiting: 0xe5a50a, good: 0x2e9e6b, bad: 0xd1453b, quiet: 0x8a8f98 } as const;
 
 const ENDINGS: Readonly<
@@ -37,7 +40,11 @@ const ENDINGS: Readonly<
   dropped: ["서버가 멈춰 요청이 취소됐습니다", "quiet"],
 };
 
-const APPROVERS: Readonly<Record<Approver, string>> = { dashboard: "대시보드", cli: "명령줄" };
+const APPROVERS: Readonly<Record<Approver, string>> = {
+  dashboard: "대시보드",
+  cli: "명령줄",
+  discord: "Discord",
+};
 
 export function waitingMessage(
   item: PendingApproval,
@@ -50,7 +57,7 @@ export function waitingMessage(
   return message(item, mentionUserId, "waiting", where, [
     requester(item),
     { name: "만료", value: time(item.expiresAt, "R"), inline: true },
-    ...effectsOf(item.argv),
+    ...whatFields(item),
   ]);
 }
 
@@ -90,37 +97,43 @@ function message(
   fields: readonly Field[],
 ): WebhookMessage {
   return {
-    content: `${ping(mentionUserId)}${subjectOf(item.argv)}`,
+    content: `${ping(mentionUserId)}${subjectOf(item)}`,
     allowed_mentions: allow(mentionUserId),
     embeds: [{ color: COLOR[color], description, fields, footer: { text: item.id } }],
   };
 }
 
 /** The worktree with the folder it is in, which Orca names after the repo. Not the whole path. */
-function subjectOf(argv: readonly string[]): string {
-  const { key, flags } = validateArgv(argv);
+function subjectOf(item: PendingApproval): string {
+  const { key, flags } = validateArgv(item.argv);
   const worktree = flags.get("--worktree");
-  if (key !== "worktree rm" || typeof worktree !== "string") return `승인 요청: ${quoted(key)}`;
+  if (key !== "worktree rm" || typeof worktree !== "string") {
+    return `승인 요청: ${requestText(item).title}`;
+  }
   const folders = worktree.replace(/^path:|^\w+:.*?::/, "").split("/");
   return `워크트리 삭제 승인 요청: ${quoted(folders.filter(Boolean).slice(-2).join("/"))}`;
 }
 
-/** The same facts the dashboard shows on the request's card. */
-function effectsOf(argv: readonly string[]): Field[] {
-  const { key, flags } = validateArgv(argv);
-  if (key !== "worktree rm") return [];
-  const withBranch = flags.has("--delete-branch");
-  return [
-    ...(flags.has("--run-hooks")
-      ? [{ name: "먼저 실행", value: "저장소의 archive 스크립트" }]
-      : []),
-    {
-      name: "지우는 것",
-      value: `작업 폴더, 터미널, 에이전트${withBranch ? ", 병합된 브랜치" : ""}`,
-    },
-    { name: "남는 것", value: `${withBranch ? "병합되지 않은 " : ""}브랜치와 커밋` },
-    { name: "커밋 안 한 변경", value: "있으면 지우지 않음" },
-  ];
+/** The same facts the relay's message shows. A removal's subject already says where. */
+function whatFields(item: PendingApproval): Field[] {
+  const removes = validateArgv(item.argv).key === "worktree rm";
+  const { fields } = requestText(item);
+  const shown = removes ? fields.filter(({ name }) => name !== "위치") : fields;
+  // Discord takes 6000 characters per embed, description and fences included.
+  const values = fitted(
+    shown.map(({ value }) => value),
+    MAX_EMBED_VALUES,
+  );
+  return shown.map(({ name, value }, index) => ({
+    name,
+    value: removes ? value : fenced(values[index] ?? value),
+  }));
+}
+
+/** The caller's words as code, so that no link or markup in them takes effect. */
+function fenced(value: string): string {
+  const plain = cut(value.replaceAll("`", "'"), 1000);
+  return plain.includes("\n") ? `\`\`\`\n${plain}\n\`\`\`` : `\`${plain}\``;
 }
 
 function requester({ requestedBy }: PendingApproval): Field {

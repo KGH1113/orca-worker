@@ -35,7 +35,9 @@ export type JobResult =
   | { kind: "ran" | "timeout" | "unavailable"; body: RunReport }
   | { kind: "rejected"; code: RejectCode; detail: string }
   | { kind: "bad_request"; detail: string }
-  | { kind: "checked" | "expired" | "busy" };
+  /** `place` names the repo and workspace for the person who has to decide. */
+  | { kind: "checked"; place?: string }
+  | { kind: "expired" | "busy" };
 
 /**
  * How a dispatched job ended. Besides the agent's own results, the server can conclude:

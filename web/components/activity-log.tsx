@@ -20,6 +20,8 @@ const ACTIONS: Readonly<Record<Action, readonly [word: string, icon: IconName]>>
   login: ["로그인", "enter"],
   connect: ["연결", "plug"],
   access: ["접근", "lock"],
+  grant: ["허용", "check"],
+  ungrant: ["종료", "lock"],
   server: ["서버", "alert"],
 };
 

@@ -34,6 +34,24 @@
   font-family: var(--system);
 }
 
+/* Right-to-left text stays in the order the computer reads it, not the order it would be drawn. */
+.said,
+.command,
+.text pre {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
+/* Stands for a character that would not be seen. */
+.unseen {
+  margin: 0 1px;
+  padding: 0 3px;
+  border: 1px solid var(--unclear);
+  border-radius: 4px;
+  color: var(--unclear);
+  font: 11px var(--mono);
+}
+
 h1,
 h2,
 b {
