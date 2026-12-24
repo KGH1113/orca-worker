@@ -5,12 +5,14 @@
  *
  *   bun run smoke --repo id:<Orca repo id> [--name <name>] [--agent claude] [--request-rm]
  *                 [--url http://<server>:47831] [--token-stdin]
+ *   bun run smoke --read-only [--url …] [--token-stdin]
  *
- * Token: --token-stdin (first line of stdin), else $ORCA_WORKER_TOKEN, else the first token
- * (or $ORCA_WORKER_TOKEN_LABEL) of $ORCA_WORKER_CONFIG / ~/.config/orca-worker/config.json.
- * URL: --url, else $ORCA_WORKER_URL, else the config's first bind address and port.
+ * Token: --token-stdin (first line of stdin), else $ORCA_WORKER_TOKEN. The config only has hashes.
+ * URL: --url, else $ORCA_WORKER_URL, else the first bind address and port of $ORCA_WORKER_CONFIG /
+ * ~/.config/orca-worker/config.json.
  *
- * This creates a real worktree and starts an agent in it. Use a throwaway test repo.
+ * With --repo this creates a real worktree and starts an agent in it. Use a throwaway test repo.
+ * --read-only changes nothing: it checks that server, agent and Orca answer, e.g. after an update.
  */
 import * as fs from "node:fs";
 import { parseArgs } from "node:util";
@@ -41,22 +43,32 @@ const { values: options } = parseArgs({
     },
     "create-timeout": { type: "string", default: "600" },
     "request-rm": { type: "boolean", default: false },
+    "read-only": { type: "boolean", default: false },
     url: { type: "string" },
     "token-stdin": { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
 });
 
-if (options.help || !options.repo) {
+if (options.help || (!options.repo && !options["read-only"])) {
   const header = fs.readFileSync(import.meta.path, "utf8").split("*/")[0] ?? "";
   console.log(header.replace(/^\/\*\*|^ \* ?/gm, "").trim());
   process.exit(options.help ? 0 : 2);
 }
-const repo = options.repo;
-
 const config = readConfig();
 const token = await readToken();
 const baseUrl = (options.url ?? process.env.ORCA_WORKER_URL ?? defaultUrl()).replace(/\/$/, "");
+
+if (options["read-only"]) {
+  console.log(`orca-worker ${baseUrl}  read-only`);
+  await count("server", ["help"]);
+  await count("agent and Orca", ["repo", "list", "--json"], "repos");
+  await count("worktrees", ["worktree", "list", "--json"], "worktrees");
+  await count("agents", ["agent", "list", "--json"], "agents");
+  console.log("\n✓ everything answers");
+  process.exit(0);
+}
+const repo = options.repo as string;
 
 console.log(`orca-worker ${baseUrl}  repo ${repo}  name ${options.name}`);
 const created = await step(
@@ -133,6 +145,18 @@ if (options["request-rm"]) {
   console.log("clean up with --request-rm, or send worktree rm and approve it");
 }
 
+/** One read-only call. Prints how much came back, not what: lists quote other conversations. */
+async function count(title: string, argv: string[], rows?: string): Promise<void> {
+  const { status, body } = await run(argv);
+  if (status !== 200 || body.ok !== true) {
+    abort(`${title}: HTTP ${status} ${body.error ?? ""} ${body.detail ?? ""}`.trim());
+  }
+  const answer: unknown = rows ? JSON.parse(String(body.stdout)) : undefined;
+  const result = isRecord(answer) && isRecord(answer.result) ? answer.result : {};
+  const found = rows && Array.isArray(result[rows]) ? `${result[rows].length} ` : "";
+  console.log(`  ${title}: ${found}ok, ${body.ms} ms`);
+}
+
 async function step(
   title: string,
   argv: string[],
@@ -178,12 +202,7 @@ function readConfig(): Json {
 
 async function readToken(): Promise<string> {
   if (options["token-stdin"]) return ((await Bun.stdin.text()).split("\n")[0] ?? "").trim();
-  if (process.env.ORCA_WORKER_TOKEN) return process.env.ORCA_WORKER_TOKEN;
-  const wanted = process.env.ORCA_WORKER_TOKEN_LABEL;
-  const tokens = Array.isArray(config.tokens) ? config.tokens.filter(isRecord) : [];
-  const entry = tokens.find((candidate) => !wanted || candidate.label === wanted);
-  if (typeof entry?.token === "string") return entry.token;
-  return abort("no token: use --token-stdin, ORCA_WORKER_TOKEN or a server config");
+  return process.env.ORCA_WORKER_TOKEN || abort("no token: use --token-stdin or ORCA_WORKER_TOKEN");
 }
 
 function defaultUrl(): string {
